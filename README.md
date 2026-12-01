@@ -257,11 +257,11 @@ cd dashboard && npm run build && npm run e2e
 
 ## Pre-deployment check (vibeaudit)
 
-CI runs [vibeaudit](https://pypi.org/project/vibeaudit/) on every push and pull request and fails on any high or critical finding:
+CI runs [vibeaudit](https://pypi.org/project/vibeaudit/) with its AI-agent rule profile (prompt injection, unsafe tool execution, secrets in prompts) on every push and pull request, and fails on any high or critical finding:
 
 ```bash
 pip install vibeaudit
-vibeaudit scan . --fail-on high
+vibeaudit scan . --profile ai-agent --fail-on high
 ```
 
 Findings that were reviewed and are not defects are suppressed inline with `vibeaudit: ignore[RULE]` and a reason:
@@ -270,6 +270,7 @@ Findings that were reviewed and are not defects are suppressed inline with `vibe
 |---|---|---|
 | BE001 | `agentwall/audit/schema.py` | Only the driver placeholder (`?` or `%s`) is spliced into the SQL; every value, including `LIMIT`, is a bound parameter. |
 | BE009 | `agentwall/main.py` intercept route | `InterceptRequest` is a pydantic validation model; nothing is written from it directly. |
+| BE005 | `agentwall/main.py` `_forward` | The gateway builds the URL from an allow-listed provider host (`UPSTREAM_HOSTS`); httpx does not follow redirects. |
 | SEC011 | `agentwall/active_defense/honeytoken.py` | Decoy credentials are the honeytoken feature. |
 | SEC011 | `dashboard/src/components/AttackGraph.jsx` | `PASS` is a verdict colour. |
 | SEC010 | `agentwall/main.py` | Prints a one-time generated dashboard password only when none is configured; production mode refuses to start without one. |
