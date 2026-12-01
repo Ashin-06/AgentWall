@@ -215,6 +215,24 @@ The dashboard is available at `http://localhost:8000`. The password is `AGENTWAL
 
 ---
 
+## Deploy to Kubernetes
+
+Manifests in [deploy/k8s](deploy/k8s/README.md): Namespace, ConfigMap (non-secret settings), Deployment
+(readiness and liveness probes on `/health`, CPU and memory requests, memory limit, non-root, read-only root
+filesystem, all capabilities dropped), Service, PersistentVolumeClaim for the audit log, and NetworkPolicy.
+CI validates them with kubeconform and runs the image under the same security context.
+
+```bash
+kubectl create namespace agentwall
+kubectl -n agentwall create secret generic agentwall-secrets --from-env-file=.env   # admin password, JWT, HMAC, API keys
+kubectl apply -k deploy/k8s
+kubectl -n agentwall port-forward svc/agentwall 8000:8000
+```
+
+One replica only: the audit log is a single-writer DuckDB file. See [deploy/k8s/README.md](deploy/k8s/README.md) for the limits.
+
+---
+
 ##  Running the Evaluation Suite
 
 ```bash
