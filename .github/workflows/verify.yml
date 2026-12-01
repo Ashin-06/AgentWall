@@ -150,7 +150,7 @@ jobs:
       with:
         python-version: '3.12'
     - run: pip install vibeaudit
-    - run: vibeaudit scan . --fail-on high --no-color
+    - run: vibeaudit scan . --profile ai-agent --fail-on high --no-color
   k8s-manifests:
     runs-on: ubuntu-latest
     steps:

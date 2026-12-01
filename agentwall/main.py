@@ -350,7 +350,7 @@ async def universal_gateway(request: Request, target_host: str = "api.openai.com
 async def _forward(url: str, body: dict, headers: dict):
     import httpx
     async with httpx.AsyncClient() as client:
-        resp = await client.post(url, json=body, headers=headers, timeout=60.0)
+        resp = await client.post(url, json=body, headers=headers, timeout=60.0)  # vibeaudit: ignore[BE005] url is built from an allow-listed provider host (UPSTREAM_HOSTS); httpx does not follow redirects
     is_json = "json" in resp.headers.get("content-type", "")
     return resp.status_code, resp.json() if is_json else resp.text
 
