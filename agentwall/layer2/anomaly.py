@@ -2,7 +2,6 @@
 Temporal Isolation Forest Ensemble with Redis State.
 Ensures anomaly baselines are shared across pods.
 """
-print("[Anomaly] Importing stdlib...")
 import math
 import re
 import time
@@ -16,17 +15,13 @@ except ImportError:
 import mmh3
 from collections import defaultdict, deque
 from pathlib import Path
-from typing import Any
 
 # Windows Fix: Use local models directory instead of root /data
 MODEL_DIR = Path(os.getenv("AGENTWALL_MODEL_DIR", "models"))
-print(f"[Anomaly] MODEL_DIR: {MODEL_DIR}")
 MODEL_DIR.mkdir(parents=True, exist_ok=True)
-print("[Anomaly] model directory ready.")
 
 # Heavy imports moved inside class or conditional for faster dev startup
 def get_iso_forest():
-    print("[Anomaly] Importing heavy libraries (numpy/sklearn)...")
     import numpy as np
     from sklearn.ensemble import IsolationForest
     return np, IsolationForest
@@ -204,4 +199,4 @@ class TemporalAnomalyDetector:
         for path in MODEL_DIR.glob("*_ensemble.joblib"):
             agent_id = path.stem.replace("_ensemble", "")
             try: self._models[agent_id] = joblib.load(path)
-            except: pass
+            except Exception: pass

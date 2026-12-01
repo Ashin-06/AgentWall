@@ -14,7 +14,7 @@ This is defence-in-depth: even if Layer 1-3 missed a call that went through,
 the output sanitiser is a second line of defence when the result comes back.
 """
 import re
-from agentwall.layer1.normaliser import normalise_text, _ZERO_WIDTH, _BIDI
+from agentwall.layer1.normaliser import _ZERO_WIDTH, _BIDI
 
 # Patterns to strip from tool outputs
 # These are injection attempts embedded in content

@@ -12,7 +12,6 @@ import os
 import re
 import fnmatch
 from pathlib import Path
-from typing import Any
 import yaml
 
 from agentwall.layer1.conflict_detector import ConflictDetector
@@ -97,7 +96,7 @@ class PolicyEngine:
         self._profile = PROFILES.get(policy_variant, PROFILES["standard"])
         self._rules   = self._load_and_compile(self._path)
         if self._profile["promote_audit"]:
-            print(f"[PolicyEngine] [STRICT] Strict Mode active - all AUDIT rules promoted to BLOCK")
+            print("[PolicyEngine] [STRICT] Strict Mode active - all AUDIT rules promoted to BLOCK")
 
     def _load_and_compile(self, path: str) -> list[CompiledRule]:
         p = Path(path)

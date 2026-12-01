@@ -23,8 +23,6 @@ Output:
 import os
 import sys
 import time
-import uuid
-import json
 import threading
 import tempfile
 import statistics

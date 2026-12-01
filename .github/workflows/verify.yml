@@ -42,6 +42,11 @@ jobs:
         python -m pip install --upgrade pip
         pip install -r requirements.txt
         
+    - name: Lint (pyflakes errors and syntax)
+      run: |
+        pip install ruff==0.17.6
+        ruff check --select F,E9 --ignore F403,F405 agentwall adapters evals tests
+
     - name: Run Security Test Suite (Unit Tests)
       env:
         AGENTWALL_DB: ":memory:"

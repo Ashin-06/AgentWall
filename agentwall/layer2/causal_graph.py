@@ -17,7 +17,6 @@ Attack graph patterns come from MITRE ATT&CK for Enterprise (LLM adaptation).
 import time
 import uuid
 from collections import defaultdict
-from typing import Any
 
 import networkx as nx
 

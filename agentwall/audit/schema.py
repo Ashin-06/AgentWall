@@ -14,7 +14,6 @@ import time
 import uuid
 import hashlib
 import hmac
-from pathlib import Path
 
 import duckdb
 
@@ -75,7 +74,7 @@ def _close_conn(con):
         shared = DBWriteQueue.get()._con
         if con is shared:
             return # Skip closing shared connection
-    except:
+    except Exception:
         pass
     
     if hasattr(con, "close"):

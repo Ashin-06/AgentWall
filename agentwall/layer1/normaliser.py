@@ -20,12 +20,6 @@ import unicodedata
 import urllib.parse
 import html
 
-try:
-    from confusable_homoglyphs import confusables
-    HAS_CONFUSABLES = True
-except ImportError:
-    HAS_CONFUSABLES = False
-
 
 # Zero-width and invisible Unicode characters
 _ZERO_WIDTH = re.compile(r'[\u200b-\u200f\u2060-\u2064\u206a-\u206f\ufeff\u00ad]')
@@ -79,16 +73,6 @@ def normalise_text(text: str) -> str:
 
     # 6. Strip BIDI overrides
     text = _BIDI.sub("", text)
-
-    # 7. Confusable homoglyph normalisation (skeleton algorithm)
-    if HAS_CONFUSABLES:
-        try:
-            # `confusables.is_dangerous` returns a boolean, so don't reassign to `text`.
-            # A full normalization would replace homoglyphs, but for now we just flag it 
-            # if we wanted to, or skip.
-            is_homoglyph = confusables.is_dangerous(text, preferred_aliases=['latin'])
-        except Exception:
-            pass
 
     # 8. Strip markdown emphasis
     text = _MARKDOWN.sub(r'\2', text)

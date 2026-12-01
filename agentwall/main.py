@@ -21,11 +21,10 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 
 from agentwall.proxy import AgentWallProxy
 from agentwall.audit.schema import init_db
-from agentwall.audit.logger import AuditLogger
 from agentwall.shadow import ShadowMode
 from agentwall.auth import require_auth, create_jwt, AUTH_ENABLED, JWT_TTL
 from agentwall.metrics import MetricsRegistry
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from typing import Optional, Dict, Any
 from collections import defaultdict
 import time
@@ -69,7 +68,7 @@ async def lifespan(app: FastAPI):
     def broadcast_alert(msg):
         for ws in list(active_connections):
             try: asyncio.create_task(ws.send_text(msg))
-            except: pass
+            except Exception: pass
             
     queue.start(broadcast_cb=broadcast_alert)
     
@@ -88,7 +87,7 @@ async def lifespan(app: FastAPI):
     for v, c in stats["verdicts"].items(): m.inc("agentwall_calls_total", {"verdict": v, "agent": "historical", "tool": "historical"}, c)
     for t, c in stats["mitre"].items(): m.inc("agentwall_mitre_hits_total", {"technique": t}, c)
     for t, c in stats["tools"].items(): m.inc("agentwall_tool_calls_total", {"tool": t}, c)
-    print(f"[Metrics] [SEEDING] Successfully recovered historical events.")
+    print("[Metrics] [SEEDING] Successfully recovered historical events.")
 
     yield
 

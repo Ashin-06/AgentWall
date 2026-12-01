@@ -23,8 +23,7 @@ much better semantic alignment - the interface is the same.
 """
 import math
 import re
-from collections import defaultdict, Counter
-from typing import Any
+from collections import Counter
 
 
 def tokenise(text: str) -> list[str]:

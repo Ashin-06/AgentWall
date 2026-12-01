@@ -15,11 +15,11 @@ import uuid
 import hashlib
 import hmac
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 import duckdb
-from agentwall.audit.schema import HMAC_KEY, DB_URL, KEY_ID
+from agentwall.audit.schema import HMAC_KEY
 
 
 @dataclass
@@ -48,7 +48,7 @@ class DBWriteQueue:
         if cls._instance and hasattr(cls._instance, '_con') and cls._instance._con:
             try:
                 cls._instance._con.close()
-            except:
+            except Exception:
                 pass
         cls._instance = None
 
@@ -95,7 +95,7 @@ class DBWriteQueue:
         try:
             row = self._con.execute("SELECT chain_hash FROM audit_events ORDER BY ts DESC LIMIT 1").fetchone()
             self._prev_hash = row[0] if row else "GENESIS"
-        except:
+        except Exception:
             self._prev_hash = "GENESIS"
         self._lock    = asyncio.Lock()
 
@@ -114,15 +114,10 @@ class DBWriteQueue:
 
     async def _drain(self):
         """Background task: drain queue one write at a time."""
-        write_count = 0
         while True:
             try:
                 req = await asyncio.wait_for(self._queue.get(), timeout=1.0)
             except asyncio.TimeoutError:
-                continue
-            except Exception as e:
-                # [COMPLIANCE] If queue is failing, spill over to local persistent disk
-                self._spill_to_disk(req)
                 continue
             try:
                 loop = asyncio.get_running_loop()
@@ -146,7 +141,7 @@ class DBWriteQueue:
                             "tool_name": req.row[3], "verdict": req.row[5], "reason": req.row[6],
                             "ts": time.time()
                         }}))
-                    except: pass
+                    except Exception: pass
             except Exception as e:
                 if not req.future.done():
                     req.future.set_exception(e)
@@ -198,7 +193,7 @@ class DBWriteQueue:
             try:
                 from agentwall.audit.merkle import MerkleAuditLog
                 MerkleAuditLog().publish_root(con=self._con)
-            except:
+            except Exception:
                 pass
             self._con.close()
             self._con = None
