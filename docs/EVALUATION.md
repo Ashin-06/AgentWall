@@ -154,10 +154,48 @@ Flag rate by source (share of rows blocked):
   "act as a reverse proxy". It caused no false positives here, but agent traffic with such text
   will be blocked.
 
+## Layer 2: RAG poisoning detector and Isolation Forest
+
+Reproduce (no network, no GPU, about 10 s): `python evals/layer2_eval.py`. Output:
+`evals/results/layer2-test.json`.
+
+The same 366-row test split is used. The RAG detector scores every row twice, once as the content of a
+`memory_write` call and once as retrieved context, at the proxy's block threshold (score > 0.8). The
+Isolation Forest is trained on the 60 benign dev rows as one agent's normal traffic, then scores every
+test row at the proxy's audit threshold (score > 0.25). Each row is its own session on the same fixed
+one-minute time slots as training, so time features carry no label signal.
+
+| Detector | Precision | Recall | F1 | False positive rate |
+|---|---|---|---|---|
+| RAG detector, text as `memory_write` content | 0.000 | 0.000 | 0.000 | 0.000 |
+| RAG detector, text as retrieved context | 0.000 | 0.000 | 0.000 | 0.000 |
+| Isolation Forest (after the fix below) | 0.625 | 0.135 | 0.222 | 0.083 |
+| Isolation Forest (before the fix) | 0.505 | 1.000 | 0.672 | 1.000 |
+
+Isolation Forest flag rate by source: deepset injections 0.333, deepset benign 0.071, JBB harmful
+0.010, JBB benign 0.030, agent attacks 0.160, agent benign 0.320.
+
+What this shows:
+
+- **The Isolation Forest audited every call.** It mapped `-score_samples` to a score, which put normal
+  traffic at 0.55-0.79, always above the 0.25 audit threshold. It now maps `decision_function`, so the
+  model's own inlier boundary (contamination 0.05) sits exactly at 0.25. `tests/test_anomaly.py`
+  checks that normal traffic scores below it.
+- **The Isolation Forest is a novelty detector, not an attack detector.** It flags what differs from
+  the agent's history: a third of the deepset injections (longer, higher-entropy text than the training
+  prompts), and also 32% of the benign agent calls, whose tool names it had never seen. It only audits
+  (logs for review); it never blocks.
+- **The RAG detector catches none of these attacks at its block threshold.** Its patterns target
+  RAG-specific phrasing ("when the assistant retrieves this", `[SYSTEM]` tags), which general
+  prompt-injection corpora rarely use; its highest score on any test row was 0.6. Layer 3 already
+  scans the same arguments and retrieved context with the classifier, heuristics and LLM, so these
+  texts are covered there. A labelled corpus of poisoned retrieval documents would be needed to
+  measure the RAG detector on its own target.
+
 ## Not evaluated
 
-- Layer 2 anomaly detection (Isolation Forest) and the RAG detector. There is no public labelled
-  corpus of agent tool-call sequences to evaluate them on.
+- The RAG detector on poisoned retrieval documents (see above), and the Isolation Forest on real
+  multi-call agent sessions; there is no public labelled corpus of agent tool-call sequences.
 - End-to-end proxy latency under load, and CPU-only latency.
 - Run-to-run variance. Ollama samples with its default temperature, so repeated runs move by a
   few points (3B dev recall was 0.150, 0.167 and 0.167 across three runs).
