@@ -60,6 +60,11 @@ jobs:
       run: |
         python evals/run_benchmarks.py
         
+    - name: Layer 2 evaluation (RAG detector, Isolation Forest) on the frozen test split
+      env:
+        PYTHONPATH: .
+      run: python evals/layer2_eval.py
+
     - name: Run Attribution Accuracy Experiment
       env:
         PYTHONPATH: .

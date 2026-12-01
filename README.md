@@ -46,7 +46,7 @@ These results are from **actual FastAPI server calls** using Python's `TestClien
 | False Positive Rate (FPR) | **0%** | 25 benign calls | No legitimate operations were incorrectly blocked |
 | Average Intercept Latency | **~25 ms** | 50 total calls | End-to-end: request in -> policy check -> audit write -> response out |
 
->  **Scope Limitation**: TPR/FPR apply to Layer 1 (deterministic YAML policy rules) only. The ML layers are mocked here and in the unit tests. Layer 3 (the LLM injection classifier) is evaluated separately against a real local model on a held-out split of public data; see [docs/EVALUATION.md](docs/EVALUATION.md) and the summary below. Layer 2 (Isolation Forest, RAG detector) has not been evaluated on real data.
+>  **Scope Limitation**: TPR/FPR apply to Layer 1 (deterministic YAML policy rules) only. The ML layers are mocked here and in the unit tests. Layer 3 (the LLM injection classifier) is evaluated separately against a real local model on a held-out split of public data; see [docs/EVALUATION.md](docs/EVALUATION.md) and the summary below. Layer 2 is evaluated on the same split with `python evals/layer2_eval.py` (no model needed): the Isolation Forest flags 13.5% of attacks at an 8.3% false positive rate (it audits, never blocks), and the RAG detector, which targets RAG-specific phrasing, flags none of these general injections. See [docs/EVALUATION.md](docs/EVALUATION.md#layer-2-rag-poisoning-detector-and-isolation-forest).
 
 ### Real-model results - Layer 3 injection detection (`evals/ml_eval.py`, `evals/classifier_eval.py`)
 
@@ -144,7 +144,7 @@ AI Agent (Copilot / Cursor / Aider)
 | Policy Engine | Compiled YAML rules |  Implemented & tested |
 | Natural Attribution Engine | `psutil` + `watchdog` |  Implemented; algorithm validated via simulation |
 | Audit Log | DuckDB + HMAC-SHA256 |  Implemented & tested |
-| Anomaly Detection | Isolation Forest (scikit-learn) |  Implemented; requires traffic data to train |
+| Anomaly Detection | Isolation Forest (scikit-learn) |  Implemented; trains per agent after 80 calls; audits only. 13.5% recall, 8.3% FPR on the test split ([docs/EVALUATION.md](docs/EVALUATION.md#layer-2-rag-poisoning-detector-and-isolation-forest)) |
 | Semantic Injection Classifier | LLM via Ollama |  Implemented: optional ONNX classifier + heuristics + LLM second opinion; about 50% recall on real prompt injections ([docs/EVALUATION.md](docs/EVALUATION.md)) |
 | SOC Dashboard | React + WebSocket |  Built; served from `dashboard/dist/` |
 | Redis Scaling | Optional (`redis-py`) |  Graceful fallback to local memory if absent |
