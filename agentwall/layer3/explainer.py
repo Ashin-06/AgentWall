@@ -9,7 +9,6 @@ When a verdict is BLOCK or AUDIT, this engine:
 This is what makes AgentWall citable: the output is structured,
 auditable, and maps to a published threat taxonomy.
 """
-import re
 from agentwall.mitre import MITREMapper
 
 

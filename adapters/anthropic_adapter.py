@@ -4,7 +4,6 @@ Intercepts tool calls AND sanitises tool outputs bidirectionally.
 """
 import uuid
 import os
-import httpx
 from adapters.transport import post
 import anthropic  # vibeaudit: ignore[QA007] optional integration, not needed by the core proxy
 

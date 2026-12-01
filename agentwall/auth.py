@@ -10,11 +10,8 @@ Generate a key:
 """
 import os
 import time
-import base64
-import json
 import jwt
 import secrets
-from functools import wraps
 from typing import Optional
 
 from fastapi import Request, HTTPException, Depends

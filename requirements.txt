@@ -12,7 +12,6 @@ python-dotenv==1.2.2
 cryptography==50.0.0
 networkx==3.3
 unicodedata2==16.0.0
-confusable-homoglyphs==3.3.1
 mmh3==5.1.0
 pytest==9.0.3
 pytest-asyncio>=1,<2

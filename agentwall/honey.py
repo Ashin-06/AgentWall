@@ -16,9 +16,6 @@ Honey tokens to plant in your agent's system prompt or tool context:
   - AGENTWALL_HONEY_ADMIN_TOKEN=...          (fake admin token)
 """
 import os
-import re
-import hmac
-import hashlib
 import secrets
 
 

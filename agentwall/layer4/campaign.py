@@ -11,8 +11,7 @@ try:
 except ImportError:
     redis = None
 from collections import deque
-from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Optional
 
 def simhash(text: str, bits: int = 64) -> int:
     if not isinstance(text, str): text = str(text)

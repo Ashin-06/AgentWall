@@ -4,15 +4,9 @@ import uuid
 import os
 from typing import Optional
 
-from agentwall.layer1.policy_engine import PolicyEngine
-from agentwall.layer1.rate_limiter import RateLimiter
-from agentwall.layer1.normaliser import TextNormaliser
 # Heavy imports moved to lazy properties below
 from agentwall.pii import mask_call_arguments
-from agentwall.hitl.manager import HITLManager
-from agentwall.sandbox.router import SandboxRouter
 from agentwall.audit.logger import AuditLogger
-from agentwall.sanitiser.output import OutputSanitiser
 
 BLOCK   = "BLOCK"
 AUDIT   = "AUDIT"
@@ -303,7 +297,6 @@ class AgentWallProxy:
             )
 
         # -- Layer 2: Behavioral Parallel Scan --------------------------------
-        t_l2_start = time.perf_counter()
         # [WARM-UP POLICY] (Issue 2)
         # If baseline not converged, force synchronous L3 for high-priv tools
         is_warming = time.time() - self._start_time < 14400 # 4 hour window

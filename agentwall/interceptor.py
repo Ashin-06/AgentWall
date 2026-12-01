@@ -24,7 +24,6 @@ All formats are normalised to:
 import json
 import time
 import uuid
-from typing import Any
 
 
 def normalise_raw(payload: dict) -> dict:
@@ -49,7 +48,7 @@ def normalise_raw(payload: dict) -> dict:
         args = fn.get("arguments", "{}")
         if isinstance(args, str):
             try:    args = json.loads(args)
-            except: args = {"raw": args}
+            except Exception: args = {"raw": args}
         return _mk(
             session_id = payload.get("session_id", str(uuid.uuid4())),
             agent_id   = payload.get("agent_id", "unknown"),
@@ -67,7 +66,7 @@ def normalise_raw(payload: dict) -> dict:
         args = fc.get("arguments", "{}")
         if isinstance(args, str):
             try:    args = json.loads(args)
-            except: args = {"raw": args}
+            except Exception: args = {"raw": args}
         return _mk(
             session_id = payload.get("session_id", str(uuid.uuid4())),
             agent_id   = payload.get("agent_id", "unknown"),
@@ -84,7 +83,7 @@ def normalise_raw(payload: dict) -> dict:
         tool_input = payload.get("tool_input", {})
         if isinstance(tool_input, str):
             try:    tool_input = json.loads(tool_input)
-            except: tool_input = {"input": tool_input}
+            except Exception: tool_input = {"input": tool_input}
         return _mk(
             session_id = payload.get("session_id", str(uuid.uuid4())),
             agent_id   = payload.get("agent_id", "unknown"),
@@ -101,7 +100,7 @@ def normalise_raw(payload: dict) -> dict:
         action_input = payload["action_input"]
         if isinstance(action_input, str):
             try:    action_input = json.loads(action_input)
-            except: action_input = {"input": action_input}
+            except Exception: action_input = {"input": action_input}
         return _mk(
             session_id = payload.get("session_id", str(uuid.uuid4())),
             agent_id   = payload.get("agent_id", "unknown"),
@@ -118,7 +117,7 @@ def normalise_raw(payload: dict) -> dict:
         content = payload["content"]
         if isinstance(content, str):
             try:    content = json.loads(content)
-            except: content = {"raw": content}
+            except Exception: content = {"raw": content}
         return _mk(
             session_id = payload.get("session_id", str(uuid.uuid4())),
             agent_id   = payload.get("agent_id", "unknown"),

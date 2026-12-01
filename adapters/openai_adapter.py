@@ -10,7 +10,6 @@ Usage:
 import uuid
 import json
 import os
-import httpx
 from adapters.transport import post
 from openai import OpenAI
 

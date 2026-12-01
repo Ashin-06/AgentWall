@@ -15,7 +15,6 @@ Structure:
 import hashlib
 import json
 import os
-from pathlib import Path
 
 DB_PATH = os.getenv("AGENTWALL_DB", "/tmp/agentwall.duckdb")
 
@@ -62,7 +61,6 @@ def _proof_path(tree: list[list[str]], leaf_index: int) -> list[dict]:
 
 class MerkleAuditLog:
     def __init__(self):
-        import duckdb
         self._db_path = os.getenv("AGENTWALL_DB", "agentwall.duckdb")
 
     def _get_all_events(self, con=None) -> list[dict]:

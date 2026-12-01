@@ -3,8 +3,6 @@ Watches policy.yaml for changes and reloads without restart.
 Uses polling (no inotify dependency) - works on all OS + Docker volumes.
 """
 import asyncio
-import os
-import time
 from pathlib import Path
 
 
