@@ -1,0 +1,17 @@
+# Non-secret settings. Secrets (admin password, JWT secret, HMAC key, API keys, upstream key)
+# go in the agentwall-secrets Secret; see README.md. All settings: CONFIGURATION.md.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agentwall-config
+data:
+  AGENTWALL_ENV: production
+  AGENTWALL_DB: /data/agentwall.duckdb
+  AGENTWALL_MODEL_DIR: /data/models
+  AGENTWALL_SPILLOVER_LOG: /data/audit_spillover.log
+  AGENTWALL_FAIL_MODE: closed          # block when the pipeline errors or times out
+  AGENTWALL_POLICY_PROFILE: standard
+  AGENTWALL_SHADOW_MODE: "0"           # "1" = log verdicts without blocking
+  # OLLAMA_API_BASE: http://ollama.ollama:11434  # Layer 3 LLM second opinion; without it, classifier + heuristics only
+  LOG_LEVEL: INFO
+  PYTHONDONTWRITEBYTECODE: "1"

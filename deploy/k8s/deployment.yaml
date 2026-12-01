@@ -31,20 +31,11 @@ spec:
           ports:
             - name: http
               containerPort: 8000
-          env:
-            - name: AGENTWALL_ENV
-              value: production
-            - name: AGENTWALL_DB
-              value: /data/agentwall.duckdb
-            - name: AGENTWALL_MODEL_DIR
-              value: /data/models
-            - name: AGENTWALL_SPILLOVER_LOG
-              value: /data/audit_spillover.log
-            - name: PYTHONDONTWRITEBYTECODE
-              value: "1"
           # Required keys: AGENTWALL_ADMIN_PASSWORD, AGENTWALL_JWT_SECRET, AGENTWALL_HMAC_KEY,
           # AGENTWALL_API_KEYS. See deploy/k8s/README.md.
           envFrom:
+            - configMapRef:
+                name: agentwall-config
             - secretRef:
                 name: agentwall-secrets
           readinessProbe:
