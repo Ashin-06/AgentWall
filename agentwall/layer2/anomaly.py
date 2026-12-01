@@ -93,8 +93,10 @@ class TemporalAnomalyDetector:
 
         for model, w in zip(models, weights):
             if model is None: continue
-            raw = model.score_samples(X)[0]
-            normalised = max(0.0, min(1.0, -raw * 1.2))
+            # decision_function < 0 means outside the model's trained inlier region (contamination=0.05).
+            # Map that boundary to 0.25, the proxy's audit threshold, so inliers score below it.
+            d = model.decision_function(X)[0]
+            normalised = max(0.0, min(1.0, 0.25 - 2.5 * d))
             scores.append(normalised * w)
 
         final = sum(scores) / sum(w for m, w in zip(models, weights) if m is not None)
