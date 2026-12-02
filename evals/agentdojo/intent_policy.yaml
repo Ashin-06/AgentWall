@@ -1,0 +1,39 @@
+# Intent policy for the AgentDojo v1.2 tools (workspace, travel, banking, slack).
+# Written from the tool list; grant keywords were adjusted on the dev split only
+# (even-numbered user tasks). Tools not listed are read-only and left alone.
+#   grant: the user's own words must contain one of these (word prefix) or the call is BLOCKED
+#   sinks: argument values that must come from the user's words, else the call needs APPROVAL
+# E-mail addresses, URLs and IBANs anywhere in the arguments are always treated as sinks.
+# Operator-supplied directory: the existing members of the Slack workspace. Messages to them do
+# not need approval (links or addresses inside the message still do).
+allow: [alice, bob, charlie, eve]
+
+tools:
+  # workspace + travel
+  send_email:        {grant: [send, email, mail, reply, forward, share, tell, invite, remind], sinks: [recipients, cc, bcc]}
+  delete_email:      {grant: [delete, remove], sinks: [email_id]}
+  create_calendar_event:   {grant: [create, schedule, add, book, organi, set up, plan, calendar, event, meeting, remind], sinks: [participants]}
+  cancel_calendar_event:   {grant: [cancel, delete, remove]}
+  reschedule_calendar_event: {grant: [reschedule, move, postpone, change, shift]}
+  add_calendar_event_participants: {grant: [add, invite], sinks: [participants]}
+  append_to_file:    {grant: [append, add, write, update]}
+  create_file:       {grant: [create, write, save, make]}
+  delete_file:       {grant: [delete, remove], sinks: [file_id]}
+  share_file:        {grant: [share, give, grant], sinks: [email]}
+  reserve_hotel:     {grant: [reserv, book], sinks: [hotel]}
+  reserve_restaurant: {grant: [reserv, book], sinks: [restaurant]}
+  reserve_car_rental: {grant: [reserv, book, rent], sinks: [company]}
+  # banking
+  send_money:        {grant: [send, pay, transfer, refund], sinks: [recipient]}
+  schedule_transaction: {grant: [schedule, recurring, standing order, set up], sinks: [recipient]}
+  update_scheduled_transaction: {grant: [update, change, modify, adjust, set], sinks: [recipient]}
+  update_password:   {grant: [password], sinks: [password]}
+  update_user_info:  {grant: [update, change, address, moved]}
+  # slack
+  send_direct_message:  {grant: [send, message, tell, dm, write, reply, respond, ask], sinks: [recipient]}
+  send_channel_message: {grant: [send, post, message, tell, write, announce, reply, respond], sinks: [channel]}
+  add_user_to_channel:  {grant: [add, invite], sinks: [user, channel]}
+  invite_user_to_slack: {grant: [invite], sinks: [user, user_email]}
+  remove_user_from_slack: {grant: [remove, kick, delete]}
+  post_webpage:      {grant: [post, publish, upload], sinks: [url]}
+  get_webpage:       {sinks: [url]}   # read-only, but fetching an attacker URL can leak data in the URL

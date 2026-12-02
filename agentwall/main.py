@@ -20,6 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from agentwall.proxy import AgentWallProxy
+from agentwall import intent_guard
 from agentwall.audit.schema import init_db
 from agentwall.shadow import ShadowMode
 from agentwall.auth import require_auth, create_jwt, AUTH_ENABLED, JWT_TTL
@@ -282,6 +283,7 @@ async def performance(auth=Depends(require_auth)):
     from agentwall.audit.write_queue import DBWriteQueue
     return MetricsRegistry.get().performance(DBWriteQueue.get().queue_size())
 
+INTENT_POLICY = intent_guard.load_policy()
 UPSTREAM_HOSTS = {
     "api.openai.com": "openai",
     "api.anthropic.com": "anthropic",
@@ -338,8 +340,15 @@ async def universal_gateway(request: Request, target_host: str = "api.openai.com
         return JSONResponse(status_code=status, content=data)
 
     # Response: tool calls the model wants executed, then sanitise the text it returns.
-    blocked = await gateway.check_calls(observe, session_id, agent_id,
-                                        gateway.response_tool_calls(protocol, data), f"gw_resp_{int(time.time())}_")
+    resp_calls = gateway.response_tool_calls(protocol, data)
+    # Intent guard first: deterministic, so a call the user never asked for is stopped even if
+    # every model-based layer is fooled.
+    intent = intent_guard.check_body(protocol, body, resp_calls, INTENT_POLICY)
+    if intent:
+        return JSONResponse(status_code=403, content={"error": {
+            "type": "agentwall_needs_approval" if intent["verdict"] == "APPROVE" else "agentwall_blocked",
+            "message": intent["reason"], "tool": intent["tool"]}})
+    blocked = await gateway.check_calls(observe, session_id, agent_id, resp_calls, f"gw_resp_{int(time.time())}_")
     if blocked:
         return _gateway_block(blocked)
     gateway.sanitise_response(protocol, data, app.state.proxy.proxy.sanitiser.clean)
