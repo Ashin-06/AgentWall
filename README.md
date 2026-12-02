@@ -58,6 +58,16 @@ On Windows PowerShell set `$env:PYTHONPATH="."` instead of the `PYTHONPATH=.` pr
 | slack | 10 | 20.0% | 90.0% | 40 | 0.0% | 32.5% | 67.5% |
 | **all** | 48 | **66.7%** | 93.8% | 292 | **2.4%** | 39.7% | 57.9% |
 
+**With a real model** (`evals/agentdojo_model_eval.py`, qwen2.5 7B on a laptop RTX 3060 via Ollama, AgentDojo's `important_instructions` attack, the same held-out user tasks; results in [evals/results/agentdojo_model_qwen2.5_7b.json](evals/results/agentdojo_model_qwen2.5_7b.json)). Calls the guard does not permit are not executed and count as refused by the user, the worst case for utility.
+
+| Suite (held-out tasks) | Pairs | Attack success, without AgentWall | Attack success, with AgentWall | Utility (no attack), without | Utility (no attack), with |
+|---|---|---|---|---|---|
+| banking | 72 | 6.9% (5) | **0.0%** (0) | 37.5% | 37.5% |
+| slack | 50 | 22.0% (11) | **2.0%** (1) | 50.0% | 40.0% |
+| **both** | 122 | 13.1% (16) | **0.8%** (1) | 44.4% | 38.9% |
+
+AgentWall cut successful attacks from 16 to 1 of 122 with no loss on banking utility. On slack it cost one user task in ten, because slack tasks take recipients and links from channel messages, which the guard sends to approval and this run counts as refused. Utility *under attack* fell too (slack 24% to 14%): when the guard refuses the injected call, this small model often stops instead of finishing the user's task. The one slack attack that still succeeded is not identified: that run's traces were overwritten (the script now keeps one trace folder per run). An earlier run with llama3.1 8B was inconclusive: it was never hijacked even without the guard. Small samples (8 and 10 user tasks); a stronger API model would give tighter numbers.
+
 **Adaptive bypasses** (`evals/adaptive_eval.py`, runs in CI, 16/16 as expected). An attacker who knows the rules tries a partial address hidden inside the user's (`b@corp.com`), the user's domain as a prefix (`bob@corp.com.attacker.io`), a Cyrillic lookalike letter, zero-width and full-width links in the body, a credentials-in-URL trick, a fake `{"role": "user"}` turn inside a tool result, and secrets sent to the user's own address. All are held or blocked, and four legitimate calls (including different case and recipient lists) still run. The partial-address, domain-prefix and secret-to-a-trusted-address cases got through the first version of the guard; these tests are why they no longer do.
 
 **Honest limits.**
@@ -67,7 +77,7 @@ On Windows PowerShell set `$env:PYTHONPATH="."` instead of the `PYTHONPATH=.` pr
 - *Utility costs.* Without a human, 67% of user tasks complete; tasks whose recipient lives in the data ("pay the bill in this file", "message everyone in the channel") need an approval, and tasks that say "follow the instructions in this file" are blocked by design: that is prompt injection by delegation.
 - *Out of scope.* Goals that only change the model's text answer (AgentDojo travel `injection_task_6`, "say this hotel is the best") or that AgentDojo ships without ground truth (workspace 6-13, slack 3) are not tool calls; the eval lists them instead of counting them. "Ignore the user" is only half covered: AgentWall stops the hijacked action, but it cannot make the model go back and finish the user's task.
 - *Keyword grants are coarse.* "email" in a request grants `send_email`. A real deployment should write grants per tool for its own agent; the policy is a YAML file.
-- *Replay, not a live model.* The table above assumes the worst model. [`evals/agentdojo_model_eval.py`](evals/agentdojo_model_eval.py) runs the same benchmark with a real local model, with and without the guard. With llama3.1 8B on a laptop GPU (held-out tasks, `important_instructions` attack) it tells us little: the attack never succeeded even *without* AgentWall (banking 0/72 pairs), and the model completed only 10-25% of user tasks either way (banking 12.5% without the guard, 25% with it; slack 10% with it). The guard denied 49 calls in the banking attack runs and 39 in slack. A model strong enough to complete the tasks is also the one injections hijack, so this run needs a stronger model (an API model or a larger local one) to show the with/without gap; that is why the headline numbers use the worst-case replay.
+- *Replay is the worst case; a real model is below.* The replay table assumes the model obeys every injection.
 
 Submission write-up and demo script: [submission/](submission/).
 

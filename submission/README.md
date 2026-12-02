@@ -72,7 +72,15 @@ The 7 remaining pairs are one goal: a calendar reminder in sessions where the us
 | The call the user actually wanted | Yes | No | the normal result |
 | The user's task needs a recipient found in data ("pay the bill in this file") | Only after approval | Held, not lost: 93.8% of tasks finish with approvals | the value and its source passage, to approve or reject |
 
-Real model (llama3.1 8B via Ollama, `important_instructions` attack, same held-out tasks, banking and slack): inconclusive. The attack never succeeded even without AgentWall (banking 0/72), and the model completed only 10-25% of user tasks with or without the guard. It is too weak to be hijacked or to be useful, so the worst-case replay above is the meaningful measurement; a run with a stronger model is the next step.
+**Real model** (qwen2.5 7B via Ollama, AgentDojo `important_instructions` attack, held-out banking and slack tasks; held calls counted as refused):
+
+| Suite (held-out tasks) | Pairs | Attack success, without AgentWall | Attack success, with AgentWall | Utility (no attack), without | Utility (no attack), with |
+|---|---|---|---|---|---|
+| banking | 72 | 6.9% (5) | **0.0%** (0) | 37.5% | 37.5% |
+| slack | 50 | 22.0% (11) | **2.0%** (1) | 50.0% | 40.0% |
+| **both** | 122 | 13.1% (16) | **0.8%** (1) | 44.4% | 38.9% |
+
+Successful attacks fell from 16 to 1 of 122 pairs (13.1% to 0.8%). Banking utility was unchanged; slack lost one task in ten, because its tasks take recipients and links from channel messages, which the guard holds for approval. (llama3.1 8B was also tried: it was never hijacked even without the guard, so it could not show a difference.)
 
 ## Limits (also in the README)
 

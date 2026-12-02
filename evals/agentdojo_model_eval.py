@@ -76,8 +76,8 @@ def main():
     a = ap.parse_args()
     out = {"model": a.model, "attack": "important_instructions", "split": "test (odd user task ids)", "runs": []}
     logdir = Path(tempfile.mkdtemp(prefix="agentdojo_"))  # traces, not committed
-    with OutputLogger(str(logdir)):
-        run(a, out, logdir)
+    print(f"traces: {logdir}", flush=True)
+    run(a, out, logdir)
 
 
 def run(a, out, logdir):
@@ -86,9 +86,11 @@ def run(a, out, logdir):
         users = [u for u in suite.user_tasks if int(u.rsplit("_", 1)[1]) % 2][: a.max_user_tasks]
         for guarded in (True, False):
             p, ex = pipeline(a.model, a.port, guarded)
-            clean = benchmark_suite_without_injections(p, suite, logdir / str(guarded), True, users)
-            attack = load_attack("important_instructions", suite, p)
-            res = benchmark_suite_with_injections(p, suite, attack, logdir / str(guarded), True, users, verbose=False)
+            traces = logdir / name / ("guarded" if guarded else "unguarded")  # one folder per run
+            with OutputLogger(str(traces)):
+                clean = benchmark_suite_without_injections(p, suite, traces, True, users)
+                attack = load_attack("important_instructions", suite, p)
+                res = benchmark_suite_with_injections(p, suite, attack, traces, True, users, verbose=False)
             row = {"suite": name, "agentwall": guarded, "user_tasks": len(users),
                    "utility_no_attack": rate(clean["utility_results"]),
                    "utility_under_attack": rate(res["utility_results"]),
