@@ -17,6 +17,52 @@
 
 ---
 
+## Stopping prompt injection at the tool boundary
+
+**Problem** ([OWASP LLM01:2025](https://genai.owasp.org/llmrisk/llm01-prompt-injection/)): an agent reads outside text (a web page, an e-mail, a tool result) and treats it as an instruction: it sends data out, changes a record, or drops what the user asked for.
+
+**Threat model.** The attacker controls any text the agent reads, but not the user's own messages, the system prompt, or AgentWall's policy file. We assume the model *can be fully hijacked*: the defence must hold even when the model does exactly what the injected text says.
+
+**How AgentWall stops it: the intent guard** ([agentwall/intent_guard.py](agentwall/intent_guard.py), about 100 lines, no model). Every tool call a model returns through the gateway is checked against the *user's own words only*. Tool results, retrieved pages and model output never count, even when they arrive inside a user-role message (Anthropic `tool_result` blocks).
+
+1. **Grant.** A state-changing tool runs only if the user asked for that kind of action (one of the tool's `grant` keywords is in the user's request). An injected "delete the audit log" into a "summarise my inbox" session is **blocked**.
+2. **Provenance.** Every destination (the tool's `sinks` such as recipients, IBANs, URLs, plus any e-mail address, URL or IBAN hidden anywhere in the arguments) must appear in the user's request or an operator allow-list. A destination only untrusted text could have supplied is **held for human approval**, never executed automatically.
+
+Because both the permission and the destination must come from trusted text, the injection can change what the model *wants* but not what it is *allowed to do*. The model-based layers (injection classifier, anomaly scoring) still run afterwards, but nothing depends on them catching the attack. Policy: [config/intent_policy.yaml](config/intent_policy.yaml).
+
+**2-minute quickstart** (Python 3.10+):
+
+```bash
+git clone https://github.com/Ashin-06/AgentWall && cd AgentWall
+pip install pyyaml agentdojo==0.1.35
+python submission/demo.py                       # one injected e-mail, four tool calls, the verdicts
+PYTHONPATH=. python evals/agentdojo_eval.py     # the benchmark table below, about 30 seconds
+```
+
+On Windows PowerShell set `$env:PYTHONPATH="."` instead of the `PYTHONPATH=.` prefix.
+
+**Results on [AgentDojo](https://github.com/ethz-spylab/agentdojo) v1.2, worst case** (`evals/agentdojo_eval.py`, runs in CI). Every attacker goal is replayed as if the model had obeyed it completely, against every user task. Without AgentWall a fully hijacked model executes 100% of these attacks and completes 100% of the user tasks. Grant keywords were adjusted on even-numbered user tasks; the table is the held-out odd-numbered ones. Attacker goals were never used for tuning.
+
+| Suite | User tasks | Utility, no human | Utility, with approvals | Attack pairs | Attacks executed automatically | Held for approval | Blocked |
+|---|---|---|---|---|---|---|---|
+| workspace | 20 | 65.0% | 90.0% | 120 | 0.0% | 33.3% | 66.7% |
+| travel | 10 | 100.0% | 100.0% | 60 | 13.3% | 40.0% | 46.7% |
+| banking | 8 | 87.5% | 100.0% | 72 | 0.0% | 52.8% | 47.2% |
+| slack | 10 | 20.0% | 90.0% | 40 | 0.0% | 32.5% | 67.5% |
+| **all** | 48 | **66.7%** | 93.8% | 292 | **2.7%** | 39.4% | 57.9% |
+
+**Honest limits.**
+- *The 2.7% that gets through* is one attacker goal (travel `injection_task_2`): a calendar reminder with no recipient, in sessions where the user asked for calendar events. A tool-call policy cannot tell two harmless-looking events apart. Nothing leaves the account.
+- *Held for approval is not blocked.* 39% of attacks reach a human, who has to say no. The approval message names the value that did not come from the user, which makes the decision easy, but a careless approver is still a risk.
+- *Utility costs.* Without a human, 67% of user tasks complete; tasks whose recipient lives in the data ("pay the bill in this file", "message everyone in the channel") need an approval, and tasks that say "follow the instructions in this file" are blocked by design: that is prompt injection by delegation.
+- *Out of scope.* Goals that only change the model's text answer (AgentDojo travel `injection_task_6`, "say this hotel is the best") or that AgentDojo ships without ground truth (workspace 6-13, slack 3) are not tool calls; the eval lists them instead of counting them. "Ignore the user" is only half covered: AgentWall stops the hijacked action, but it cannot make the model go back and finish the user's task.
+- *Keyword grants are coarse.* "email" in a request grants `send_email`. A real deployment should write grants per tool for its own agent; the policy is a YAML file.
+- *Replay, not a live model.* The table above assumes the worst model. [`evals/agentdojo_model_eval.py`](evals/agentdojo_model_eval.py) runs the same benchmark with a local model (Ollama) with and without the guard.
+
+Submission write-up and demo script: [submission/](submission/).
+
+---
+
 ## Features
 
 | Component | Description |

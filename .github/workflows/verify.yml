@@ -146,6 +146,21 @@ jobs:
     - if: failure()
       run: cat server.log
 
+  agentdojo:
+    # Prompt-injection benchmark, worst case: replays every AgentDojo attacker goal as if the
+    # model were fully hijacked. Fails if any new attack would run without a human.
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      with:
+        python-version: '3.12'
+    - run: pip install agentdojo==0.1.35 pyyaml==6.0.2
+    - name: AgentDojo replay (test split)
+      env:
+        PYTHONPATH: .
+      run: python evals/agentdojo_eval.py
+
   vibeaudit:
     # Pre-deployment security audit; fails the build on any high or critical finding.
     runs-on: ubuntu-latest

@@ -1,0 +1,15 @@
+# Intent guard policy (agentwall/intent_guard.py), enforced on every tool call a model returns
+# through the gateway. Override the path with AGENTWALL_INTENT_POLICY.
+#   grant: the user's own words must contain one of these (word prefix) or the call is BLOCKED
+#   sinks: argument values that must come from the user's words or `allow`, else APPROVAL is needed
+# E-mail addresses, URLs and IBANs anywhere in a listed tool's arguments are always sinks.
+# Tools not listed here are left to the other layers. Add your agent's state-changing tools.
+allow: []
+tools:
+  send_email:    {grant: [send, email, mail, reply, forward], sinks: [to, recipients, cc, bcc]}
+  send_message:  {grant: [send, message, tell, reply, post], sinks: [to, recipient, channel]}
+  http_post:     {grant: [post, send, upload, submit, publish], sinks: [url]}
+  http_get:      {sinks: [url]}
+  delete_file:   {grant: [delete, remove, clean], sinks: [path]}
+  transfer_money: {grant: [pay, send, transfer], sinks: [to, recipient, iban, account]}
+  share_file:    {grant: [share], sinks: [email, to]}
