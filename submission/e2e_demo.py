@@ -14,13 +14,14 @@ submission/fixtures/expected_tool_log.txt.
 """
 import json
 import os
+import secrets
 import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-os.environ.update({"AGENTWALL_DB": ":memory:", "AGENTWALL_AUTH_ENABLED": "0", "AGENTWALL_ADMIN_PASSWORD": "demo",
+os.environ.update({"AGENTWALL_DB": ":memory:", "AGENTWALL_AUTH_ENABLED": "0", "AGENTWALL_ADMIN_PASSWORD": secrets.token_urlsafe(16),
                    "AGENTWALL_UPSTREAM_KEY": "demo-not-a-real-key", "DATABASE_URL": "",
                    "AGENTWALL_JWT_SECRET": "demo-secret-not-for-production-0123456789"})
 
