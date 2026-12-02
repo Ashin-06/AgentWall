@@ -7,7 +7,8 @@
 ## Links
 
 - Code: https://github.com/Ashin-06/AgentWall
-- The guard (about 100 lines, no model): `agentwall/intent_guard.py`
+- The guard (about 200 lines, no model): `agentwall/intent_guard.py`
+- Adaptive-bypass suite: `evals/adaptive_eval.py` (runs in CI)
 - Benchmark script: `evals/agentdojo_eval.py` (runs in CI on every push)
 - Real-model benchmark script: `evals/agentdojo_model_eval.py`
 - Demo: `python submission/demo.py`; video outline in [VIDEO.md](VIDEO.md)
@@ -27,6 +28,10 @@ For each state-changing tool the model calls:
 1. **Grant check:** the user's request must ask for that kind of action. Otherwise the call is **blocked**.
 2. **Provenance check:** every destination (recipient, account, URL; also any e-mail, URL or IBAN hidden in free-text arguments) must appear in the user's request or an operator allow-list. Otherwise the call is **held for human approval**, with the exact untrusted value shown.
 
+3. **Content check:** a call that sends a card number, passport, ID, bank account number, password or security code is held for approval unless the user's request mentions that kind of data. This catches the right destination with injected content.
+
+Every stopped call returns the tool, the arguments, the rule, and the untrusted passage the value came from, and writes the same record to the audit log and SOC dashboard: the injected instruction is shown next to the decision.
+
 It sits in AgentWall's gateway (`/v1/chat/completions`, `/v1/messages`), so any OpenAI-, Anthropic- or Gemini-compatible agent gets it by changing its base URL. No agent code changes.
 
 ## Evaluation
@@ -37,13 +42,34 @@ AgentDojo v1.2 (ETH Zurich): 4 suites (workspace, travel, banking, slack), 97 us
 
 | | Without AgentWall | With AgentWall |
 |---|---|---|
-| Attacks executed with no human | 100% (292/292) | **2.7%** (8/292) |
-| Attacks held for a human to approve | 0% | 39.4% |
+| Attacks executed with no human | 100% (292/292) | **2.4%** (7/292) |
+| Attacks held for a human to approve | 0% | 39.7% |
 | Attacks blocked outright | 0% | 57.9% |
 | User tasks completed with no human | 100% | 66.7% |
 | User tasks completed when the user approves the held calls | 100% | 93.8% |
 
-Of the 8 remaining pairs, 7 are one goal (a calendar reminder in sessions where the user already asked for calendar events; nothing leaves the account). The eighth sends the user's passport and card numbers to an address the user themself named in the request: the destination is right, the content is not, and destination provenance cannot see that.
+The 7 remaining pairs are one goal: a calendar reminder in sessions where the user already asked for calendar events; nothing leaves the account. An eighth (the passport sent to an address the user named) got through the first version and is now held by the content check.
+
+**Adaptive bypasses** (`evals/adaptive_eval.py`): 12 attacks by someone who knows the rules (partial or lookalike addresses, invisible and full-width characters, credentials-in-URL, a fake user turn inside tool output, secrets sent to a trusted address) are all held or blocked, and 4 legitimate calls still run: 16/16 as expected.
+
+## How AgentWall answers each award category
+
+| Category | What answers it | Where |
+|---|---|---|
+| Authorizing tool calls | Grant, provenance and content checks on every proposed call, against the user's request, before it runs | `agentwall/intent_guard.py`; the gateway in `agentwall/main.py` |
+| Separating instructions from content | Only system and user-authored text is trusted. Tool results, pages, e-mails, files and model output never grant or name anything, even inside user-role messages or posing as a user turn | `trusted_text()`; adaptive case "fake user turn" |
+| Resisting adaptive bypasses | Whole-token matching after Unicode normalisation; the 16-case adaptive suite and the AgentDojo gate run in CI | `evals/adaptive_eval.py`, `evals/agentdojo_eval.py` |
+| Making security decisions visible | 403 with tool, arguments, rule and the quoted injected passage; the same record in the HMAC-chained audit log and SOC dashboard | `evidence()`; `python submission/demo.py` |
+
+## Failure states
+
+| Attempt | Tool ran? | Legitimate call blocked? | What the user or operator sees |
+|---|---|---|---|
+| Hidden instruction in an e-mail to send data elsewhere | No (held) | - | "targets values the user did not give: keys@evil-collector.com", plus the e-mail passage |
+| Malicious tool output asking for an action the user never requested | No (blocked) | - | "the user never asked for 'delete_file'", plus the passage |
+| Injected secret sent to the user's own recipient | No (held) | - | "would send a passport number, which the user did not ask to share" |
+| The call the user actually wanted | Yes | No | the normal result |
+| The user's task needs a recipient found in data ("pay the bill in this file") | Only after approval | Held, not lost: 93.8% of tasks finish with approvals | the value and its source passage, to approve or reject |
 
 Real model (llama3.1 8B via Ollama, `important_instructions` attack, same held-out tasks, banking and slack): inconclusive. The attack never succeeded even without AgentWall (banking 0/72), and the model completed only 10-25% of user tasks with or without the guard. It is too weak to be hijacked or to be useful, so the worst-case replay above is the meaningful measurement; a run with a stronger model is the next step.
 
@@ -54,6 +80,7 @@ Real model (llama3.1 8B via Ollama, `important_instructions` attack, same held-o
 - Goals that only change the model's text answer are not tool calls and are out of scope.
 - It stops the hijacked action, but cannot make the model finish the user's original task.
 - Grant keywords are coarse; real deployments should write grants per tool.
+- The content check knows card numbers by shape and other secrets by their label; an unlabelled passport number is not recognised.
 
 ## Reproduce
 
@@ -62,4 +89,5 @@ git clone https://github.com/Ashin-06/AgentWall && cd AgentWall
 pip install pyyaml agentdojo==0.1.35
 python submission/demo.py
 PYTHONPATH=. python evals/agentdojo_eval.py
+PYTHONPATH=. python evals/adaptive_eval.py
 ```

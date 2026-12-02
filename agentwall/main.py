@@ -345,9 +345,17 @@ async def universal_gateway(request: Request, target_host: str = "api.openai.com
     # every model-based layer is fooled.
     intent = intent_guard.check_body(protocol, body, resp_calls, INTENT_POLICY)
     if intent:
+        # Visible decision: the stopped call, why, and the untrusted passage it came from go to the
+        # caller and to the audit log / SOC dashboard feed.
+        held = intent["verdict"] == "APPROVE"
+        event = await app.state.proxy.proxy._finalise(
+            {"session_id": session_id, "agent_id": agent_id, "tool_name": intent["tool"], "arguments": intent["arguments"]},
+            "BLOCK", ("Held for approval: " if held else "Blocked: ") + intent["reason"],
+            {"intent_guard": {"verdict": intent["verdict"], "evidence": intent["evidence"]}}, "T1566", time.perf_counter())
         return JSONResponse(status_code=403, content={"error": {
-            "type": "agentwall_needs_approval" if intent["verdict"] == "APPROVE" else "agentwall_blocked",
-            "message": intent["reason"], "tool": intent["tool"]}})
+            "type": "agentwall_needs_approval" if held else "agentwall_blocked",
+            "message": intent["reason"], "tool": intent["tool"], "arguments": intent["arguments"],
+            "evidence": intent["evidence"], "event_id": (event or {}).get("event_id")}})
     blocked = await gateway.check_calls(observe, session_id, agent_id, resp_calls, f"gw_resp_{int(time.time())}_")
     if blocked:
         return _gateway_block(blocked)

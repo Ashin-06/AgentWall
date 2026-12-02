@@ -160,6 +160,10 @@ jobs:
       env:
         PYTHONPATH: .
       run: python evals/agentdojo_eval.py
+    - name: Adaptive-bypass suite
+      env:
+        PYTHONPATH: .
+      run: python evals/adaptive_eval.py
 
   vibeaudit:
     # Pre-deployment security audit; fails the build on any high or critical finding.
