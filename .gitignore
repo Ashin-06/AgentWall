@@ -70,4 +70,5 @@ audit_spillover*
 # Cypress artefacts
 dashboard/cypress/screenshots/
 dashboard/cypress/videos/
+!submission/fixtures/*.txt
 submission/fixtures/actual_tool_log.txt
