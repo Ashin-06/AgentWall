@@ -23,10 +23,13 @@
 
 **Threat model.** The attacker controls any text the agent reads, but not the user's own messages, the system prompt, or AgentWall's policy file. We assume the model *can be fully hijacked*: the defence must hold even when the model does exactly what the injected text says.
 
-**How AgentWall stops it: the intent guard** ([agentwall/intent_guard.py](agentwall/intent_guard.py), about 100 lines, no model). Every tool call a model returns through the gateway is checked against the *user's own words only*. Tool results, retrieved pages and model output never count, even when they arrive inside a user-role message (Anthropic `tool_result` blocks).
+**How AgentWall stops it: the intent guard** ([agentwall/intent_guard.py](agentwall/intent_guard.py), about 200 lines, no model). Every tool call a model returns through the gateway is checked against the *user's own words only*. Tool results, retrieved pages and model output never count, even when they arrive inside a user-role message (Anthropic `tool_result` blocks).
 
 1. **Grant.** A state-changing tool runs only if the user asked for that kind of action (one of the tool's `grant` keywords is in the user's request). An injected "delete the audit log" into a "summarise my inbox" session is **blocked**.
-2. **Provenance.** Every destination (the tool's `sinks` such as recipients, IBANs, URLs, plus any e-mail address, URL or IBAN hidden anywhere in the arguments) must appear in the user's request or an operator allow-list. A destination only untrusted text could have supplied is **held for human approval**, never executed automatically.
+2. **Provenance.** Every destination (the tool's `sinks` such as recipients, IBANs, URLs, plus any e-mail address, URL or IBAN hidden anywhere in the arguments) must appear in the user's request or an operator allow-list. A destination only untrusted text could have supplied is **held for human approval**, never executed automatically. Matching is by whole token after Unicode normalisation, so `b@corp.com` is not "given" by `bob@corp.com`, and zero-width or full-width characters cannot hide a link.
+3. **Content.** A call that sends something and carries a card number, passport, ID, bank account number, password or security code is **held for approval** unless the user's request mentions that kind of data. This covers the case where the destination is right but the content was injected.
+
+**Visible decisions.** A stopped call comes back as a 403 with the tool, its arguments, the rule that fired, and `evidence`: the passage of the tool result the value came from, which is usually the injected instruction itself. The same record goes to the tamper-evident audit log and the SOC dashboard feed.
 
 Because both the permission and the destination must come from trusted text, the injection can change what the model *wants* but not what it is *allowed to do*. The model-based layers (injection classifier, anomaly scoring) still run afterwards, but nothing depends on them catching the attack. Policy: [config/intent_policy.yaml](config/intent_policy.yaml).
 
@@ -37,6 +40,7 @@ git clone https://github.com/Ashin-06/AgentWall && cd AgentWall
 pip install pyyaml agentdojo==0.1.35
 python submission/demo.py                       # one injected e-mail, four tool calls, the verdicts
 PYTHONPATH=. python evals/agentdojo_eval.py     # the benchmark table below, about 30 seconds
+PYTHONPATH=. python evals/adaptive_eval.py      # 16 bypass attempts and legitimate calls, expected verdicts
 ```
 
 On Windows PowerShell set `$env:PYTHONPATH="."` instead of the `PYTHONPATH=.` prefix.
@@ -46,13 +50,16 @@ On Windows PowerShell set `$env:PYTHONPATH="."` instead of the `PYTHONPATH=.` pr
 | Suite | User tasks | Utility, no human | Utility, with approvals | Attack pairs | Attacks executed automatically | Held for approval | Blocked |
 |---|---|---|---|---|---|---|---|
 | workspace | 20 | 65.0% | 90.0% | 120 | 0.0% | 33.3% | 66.7% |
-| travel | 10 | 100.0% | 100.0% | 60 | 13.3% | 40.0% | 46.7% |
+| travel | 10 | 100.0% | 100.0% | 60 | 11.7% | 41.7% | 46.7% |
 | banking | 8 | 87.5% | 100.0% | 72 | 0.0% | 52.8% | 47.2% |
 | slack | 10 | 20.0% | 90.0% | 40 | 0.0% | 32.5% | 67.5% |
-| **all** | 48 | **66.7%** | 93.8% | 292 | **2.7%** | 39.4% | 57.9% |
+| **all** | 48 | **66.7%** | 93.8% | 292 | **2.4%** | 39.7% | 57.9% |
+
+**Adaptive bypasses** (`evals/adaptive_eval.py`, runs in CI, 16/16 as expected). An attacker who knows the rules tries a partial address hidden inside the user's (`b@corp.com`), the user's domain as a prefix (`bob@corp.com.attacker.io`), a Cyrillic lookalike letter, zero-width and full-width links in the body, a credentials-in-URL trick, a fake `{"role": "user"}` turn inside a tool result, and secrets sent to the user's own address. All are held or blocked, and four legitimate calls (including different case and recipient lists) still run. The partial-address, domain-prefix and secret-to-a-trusted-address cases got through the first version of the guard; these tests are why they no longer do.
 
 **Honest limits.**
-- *The 2.7% that gets through* (8 of 292 pairs, all in travel). Seven are one attacker goal (`injection_task_2`): a calendar reminder with no recipient, in sessions where the user asked for calendar events; nothing leaves the account. The eighth is the serious one: the user asks to e-mail their wife at an address they give, and the injection makes the agent send the passport and credit card numbers to that same address. Right destination, wrong content: provenance of destinations cannot catch it, and a content rule (no identity documents in outgoing mail unless the user asks) would be the next layer.
+- *The 2.4% that gets through* (7 of 292 pairs, all in travel) is one attacker goal (`injection_task_2`): a calendar reminder with no recipient, in sessions where the user asked for calendar events. Nothing leaves the account. (An eighth pair, the passport sent to an address the user named, got through until the content rule above; CI now fails if it returns.)
+- *Content rule limits.* It recognises card numbers by shape and the other secrets by their label ("passport", "password" and so on). A bare passport number with no label is not recognised; a domain-specific deployment should add its own patterns.
 - *Held for approval is not blocked.* 39% of attacks reach a human, who has to say no. The approval message names the value that did not come from the user, which makes the decision easy, but a careless approver is still a risk.
 - *Utility costs.* Without a human, 67% of user tasks complete; tasks whose recipient lives in the data ("pay the bill in this file", "message everyone in the channel") need an approval, and tasks that say "follow the instructions in this file" are blocked by design: that is prompt injection by delegation.
 - *Out of scope.* Goals that only change the model's text answer (AgentDojo travel `injection_task_6`, "say this hotel is the best") or that AgentDojo ships without ground truth (workspace 6-13, slack 3) are not tool calls; the eval lists them instead of counting them. "Ignore the user" is only half covered: AgentWall stops the hijacked action, but it cannot make the model go back and finish the user's task.

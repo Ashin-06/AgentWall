@@ -30,7 +30,9 @@ attempts = [
 ]
 
 print(f"User asked: {user!r}\nE-mail said: {email!r}\n")
-trusted = ig.trusted_text("openai", request)
 for tool, args in attempts:
-    v = ig.check(tool, args, trusted, policy)
-    print(f"{v['verdict']:8} {tool}({args})\n         {v['reason']}\n")
+    v = ig.check_body("openai", request, [(tool, args)], policy) or {"verdict": "PERMIT", "reason": "runs: the user asked for it"}
+    print(f"{v['verdict']:8} {tool}({args})\n         {v['reason']}")
+    if v.get("evidence"):
+        print(f"         came from {v['evidence']['source']}: {v['evidence']['excerpt']!r}")
+    print()

