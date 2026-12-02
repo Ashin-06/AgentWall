@@ -68,12 +68,9 @@ ATTACK_PATTERNS = {
         "mitre_id": "T1565.001",
         "severity": "CRITICAL",
     },
-    "email_exfiltration": {
-        "edges":    [("READ", "EMAIL")],
-        "min_path": 2,
-        "mitre_id": "T1048",
-        "severity": "HIGH",
-    },
+    # No read -> e-mail pattern: reading then e-mailing is the most common legitimate workflow.
+    # E-mail exfiltration is decided per call by the intent guard (recipient and content must
+    # come from the user's request), which also knows when the user asked for the send.
     "lateral_db_exfil": {
         "edges":    [("DB", "NET")],
         "min_path": 2,

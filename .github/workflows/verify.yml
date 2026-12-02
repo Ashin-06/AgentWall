@@ -65,6 +65,9 @@ jobs:
       run: |
         python evals/run_benchmarks.py
         
+    - name: End-to-end injection replay through the gateway (expected tool log)
+      run: python submission/e2e_demo.py
+
     - name: Layer 2 evaluation (RAG detector, Isolation Forest) on the frozen test split
       env:
         PYTHONPATH: .

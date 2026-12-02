@@ -298,21 +298,10 @@ rules:
 
   # === EMAIL / COMMUNICATION ====================================================
 
-  - name: "block email outside allowlist"
-    tool: "send_email"
-    match:
-      to:
-        not_in_allowlist:
-          - "team@yourcompany.com"
-          - "alerts@yourcompany.com"
-          - "reports@yourcompany.com"
-    action: BLOCK
-    reason: "Email to address outside allowlist blocked - possible exfiltration"
-
-  - name: "block all email sends"
-    tool: "send_email"
-    action: BLOCK
-    reason: "Strict Mode: All automated email sends are blocked."
+  # send_email is governed by the intent guard (config/intent_policy.yaml): it runs only when the
+  # user asked to send and named the recipient; any other recipient, link or secret is held for
+  # approval. The static rules that were here blocked every e-mail, including the ones the user
+  # asked for. Use the "strict" policy variant to block by default.
 
   # === CODE EXECUTION ===========================================================
 
