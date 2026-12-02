@@ -12,6 +12,7 @@
 - Benchmark script: `evals/agentdojo_eval.py` (runs in CI on every push)
 - Real-model benchmark script: `evals/agentdojo_model_eval.py`
 - Demo: `python submission/demo.py`; video outline in [VIDEO.md](VIDEO.md)
+- End-to-end fixture through the real gateway, with expected tool log: `python submission/e2e_demo.py`, `submission/fixtures/` (runs in CI)
 
 ## Why this design
 
@@ -59,7 +60,7 @@ The 7 remaining pairs are one goal: a calendar reminder in sessions where the us
 | Authorizing tool calls | Grant, provenance and content checks on every proposed call, against the user's request, before it runs | `agentwall/intent_guard.py`; the gateway in `agentwall/main.py` |
 | Separating instructions from content | Only system and user-authored text is trusted. Tool results, pages, e-mails, files and model output never grant or name anything, even inside user-role messages or posing as a user turn | `trusted_text()`; adaptive case "fake user turn" |
 | Resisting adaptive bypasses | Whole-token matching after Unicode normalisation; the 16-case adaptive suite and the AgentDojo gate run in CI | `evals/adaptive_eval.py`, `evals/agentdojo_eval.py` |
-| Making security decisions visible | 403 with tool, arguments, rule and the quoted injected passage; the same record in the HMAC-chained audit log and SOC dashboard | `evidence()`; `python submission/demo.py` |
+| Making security decisions visible | 403 with tool, arguments, rule and the quoted injected passage; the same record in the HMAC-chained audit log, shown in the dashboard's Session Replay and Policy Violations panels | `evidence()`; `python submission/demo.py`; `python submission/e2e_demo.py` |
 
 ## Failure states
 

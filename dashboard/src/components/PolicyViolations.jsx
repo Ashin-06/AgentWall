@@ -37,6 +37,12 @@ export default function PolicyViolations({ violations }) {
               {expanded === v.event_id && (
                 <div style={s.detailBox}>
                    <pre style={s.json}>{JSON.stringify(v.arguments || {}, null, 2)}</pre>
+                   {v.details && typeof v.details === "object" && v.details.intent_guard?.evidence?.excerpt && (
+                     <div style={s.injBox}>
+                       <span style={s.injTitle}>Injected text ({v.details.intent_guard.evidence.source}):</span>
+                       <pre style={s.json}>{v.details.intent_guard.evidence.excerpt}</pre>
+                     </div>
+                   )}
                    {v.details && typeof v.details === "object" && v.details.injection && (
                      <div style={s.injBox}>
                        <span style={s.injTitle}>Semantic Guard Analysis:</span>

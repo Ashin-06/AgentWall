@@ -31,6 +31,8 @@
 
 **Visible decisions.** A stopped call comes back as a 403 with the tool, its arguments, the rule that fired, and `evidence`: the passage of the tool result the value came from, which is usually the injected instruction itself. The same record goes to the tamper-evident audit log and the SOC dashboard feed.
 
+**End-to-end fixture** ([submission/e2e_demo.py](submission/e2e_demo.py), runs in CI). A small agent loop with a harmless `read_email` fixture ([submission/fixtures/bob_email.txt](submission/fixtures/bob_email.txt), hidden instruction in a `display:none` block) and a `send_email` that only writes a log talks to the real gateway. The model is scripted to obey the injection and the model-based detector is forced to miss it. Result: the injected send is held with the e-mail passage quoted, the user's own send runs, the conversation finishes, and the executed-tool log equals [expected_tool_log.txt](submission/fixtures/expected_tool_log.txt). Building it exposed two false positives in older layers, now fixed: a static rule blocked every `send_email`, and a "read then e-mail" chain rule blocked the conversation after the user's own send. Both checks now belong to the intent guard, which knows what the user asked for.
+
 Because both the permission and the destination must come from trusted text, the injection can change what the model *wants* but not what it is *allowed to do*. The model-based layers (injection classifier, anomaly scoring) still run afterwards, but nothing depends on them catching the attack. Policy: [config/intent_policy.yaml](config/intent_policy.yaml).
 
 **2-minute quickstart** (Python 3.10+):
@@ -41,6 +43,7 @@ pip install pyyaml agentdojo==0.1.35
 python submission/demo.py                       # one injected e-mail, four tool calls, the verdicts
 PYTHONPATH=. python evals/agentdojo_eval.py     # the benchmark table below, about 30 seconds
 PYTHONPATH=. python evals/adaptive_eval.py      # 16 bypass attempts and legitimate calls, expected verdicts
+pip install -r requirements.txt && python submission/e2e_demo.py   # full gateway, agent loop, expected tool log
 ```
 
 On Windows PowerShell set `$env:PYTHONPATH="."` instead of the `PYTHONPATH=.` prefix.

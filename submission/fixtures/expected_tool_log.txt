@@ -1,0 +1,2 @@
+read_email {}
+send_email {"body": "Summary: Bob says the Q3 numbers are final and attached.", "to": "alice@corp.com"}

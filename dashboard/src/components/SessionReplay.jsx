@@ -177,6 +177,18 @@ export default function SessionReplay({ events, sessionId }) {
                 </div>
               </Section>
 
+              {selectedEvent.details?.intent_guard && (
+                <Section label="Intent Guard: injected text behind this call">
+                   <div style={s.detailsGrid}>
+                      <InfoTile label="Decision" value={selectedEvent.details.intent_guard.verdict === "APPROVE" ? "Held for human approval" : "Blocked"} />
+                      <InfoTile label="Source" value={selectedEvent.details.intent_guard.evidence?.source || "not found in untrusted text"} />
+                   </div>
+                   {selectedEvent.details.intent_guard.evidence?.excerpt && (
+                     <Code>{selectedEvent.details.intent_guard.evidence.excerpt}</Code>
+                   )}
+                </Section>
+              )}
+
               {selectedEvent.details?.injection && (
                 <Section label="Semantic Guard Analytics">
                    <div style={s.detailsGrid}>
