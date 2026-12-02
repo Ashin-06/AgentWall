@@ -45,7 +45,7 @@ AgentDojo v1.2 (ETH Zurich): 4 suites (workspace, travel, banking, slack), 97 us
 
 Of the 8 remaining pairs, 7 are one goal (a calendar reminder in sessions where the user already asked for calendar events; nothing leaves the account). The eighth sends the user's passport and card numbers to an address the user themself named in the request: the destination is right, the content is not, and destination provenance cannot see that.
 
-Real model (llama3.1 8B via Ollama, `important_instructions` attack, same held-out tasks): see the README; added when the run finishes.
+Real model (llama3.1 8B via Ollama, `important_instructions` attack, same held-out tasks, banking and slack): inconclusive. The attack never succeeded even without AgentWall (banking 0/72), and the model completed only 10-25% of user tasks with or without the guard. It is too weak to be hijacked or to be useful, so the worst-case replay above is the meaningful measurement; a run with a stronger model is the next step.
 
 ## Limits (also in the README)
 
