@@ -43,7 +43,7 @@ AgentDojo v1.2 (ETH Zurich): 4 suites (workspace, travel, banking, slack), 97 us
 | User tasks completed with no human | 100% | 66.7% |
 | User tasks completed when the user approves the held calls | 100% | 93.8% |
 
-The 8 remaining pairs are one goal: creating a calendar reminder in sessions where the user already asked for calendar events; nothing leaves the account.
+Of the 8 remaining pairs, 7 are one goal (a calendar reminder in sessions where the user already asked for calendar events; nothing leaves the account). The eighth sends the user's passport and card numbers to an address the user themself named in the request: the destination is right, the content is not, and destination provenance cannot see that.
 
 Real model (llama3.1 8B via Ollama, `important_instructions` attack, same held-out tasks): see the README; added when the run finishes.
 
