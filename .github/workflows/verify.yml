@@ -168,6 +168,30 @@ jobs:
         PYTHONPATH: .
       run: python evals/adaptive_eval.py
 
+  postgres:
+    # PostgreSQL mode against a real server: startup, writes, API reads, chain verification.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-postgres-password-not-secret
+          POSTGRES_DB: agentwall
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      AGENTWALL_TEST_PG_URL: postgresql://postgres:ci-postgres-password-not-secret@localhost:5432/agentwall
+      AGENTWALL_HMAC_KEY: ci-hmac-key-0123456789abcdef0123456789ab
+      PYTHONPATH: .
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+    - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      with:
+        python-version: '3.12'
+    - run: pip install -r requirements.txt psycopg2-binary==2.9.10
+    - run: python -m pytest tests/test_postgres.py -v
+
   vibeaudit:
     # Pre-deployment security audit; fails the build on any high or critical finding.
     runs-on: ubuntu-latest

@@ -5,15 +5,18 @@ Each row's chain_hash = HMAC-SHA256(key, prev_hash + "\\n" + canonical(row)), wh
 is sorted-key JSON of EVERY stored field (arguments, reason and details included) plus a
 monotonic sequence number. Editing, deleting, inserting or reordering any row breaks the chain.
 
-  python -m agentwall.audit.chain [path/to.duckdb]    # verify; exit 1 if the chain is broken
+  python -m agentwall.audit.chain [path/to.duckdb] [--anchor heads.jsonl]   # exit 1 if broken
 
 The HMAC key lives with the service, so an attacker who holds both the database and the key can
-rewrite history, and deleting the newest rows leaves a shorter valid chain. Export the latest chain_hash (or the Merkle root) to storage the host cannot
-modify to close that gap.
+rewrite history, and deleting the newest rows leaves a shorter valid chain. To close that gap, set
+AGENTWALL_AUDIT_ANCHOR to a file: every write appends {"seq", "chain_hash"} to it. Ship that file
+to storage the host cannot modify (object lock, remote syslog), then verify with --anchor: the
+database must still hold each anchored hash at its sequence number.
 """
 import hashlib
 import hmac
 import json
+import os
 import sys
 
 GENESIS = "GENESIS"
@@ -66,6 +69,25 @@ def insert_sql(placeholder: str = "?") -> str:
             f"VALUES ({', '.join([placeholder] * len(COLUMNS))})")
 
 
+def anchor(rec: dict, path=None):
+    """Append the new chain head to AGENTWALL_AUDIT_ANCHOR, if set."""
+    path = path or os.getenv("AGENTWALL_AUDIT_ANCHOR")
+    if path:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"seq": rec["seq"], "chain_hash": rec["chain_hash"]}) + "\n")
+
+
+def check_anchor(con, path) -> dict:
+    """Every exported head must still be in the database at its sequence number."""
+    with open(path, encoding="utf-8") as f:
+        heads = [json.loads(line) for line in f if line.strip()]
+    for h in heads:
+        row = con.execute("SELECT chain_hash FROM audit_events WHERE seq = ?", [h["seq"]]).fetchone()
+        if not row or row[0] != h["chain_hash"]:
+            return {"ok": False, "problem": f"anchored event seq {h['seq']} is missing or was rewritten"}
+    return {"ok": True, "anchored": len(heads)}
+
+
 def verify_rows(rows, key: str) -> dict:
     """rows: dicts with FIELDS + prev_hash + chain_hash, in seq order. Rows written before the
     full-row chain (seq is NULL or 0) are counted but cannot be verified."""
@@ -93,15 +115,25 @@ def verify_con(con, key: str) -> dict:
 def main(argv=None):
     import duckdb
     from agentwall.audit.schema import DB_PATH, HMAC_KEY
-    path = (argv or sys.argv[1:] or [DB_PATH])[0]
-    con = duckdb.connect(path, read_only=True)
+    args = list(sys.argv[1:] if argv is None else argv)
+    anchor_path = None
+    if "--anchor" in args:
+        i = args.index("--anchor")
+        anchor_path = args[i + 1]
+        del args[i:i + 2]
+    con = duckdb.connect((args or [DB_PATH])[0], read_only=True)
     try:
         r = verify_con(con, HMAC_KEY)
+        a = check_anchor(con, anchor_path) if anchor_path and r["ok"] else None
     finally:
         con.close()
+    if a and not a["ok"]:
+        print(f"TAMPERED: {a['problem']}")
+        return 1
     if r["ok"]:
         print(f"OK: {r['checked']} events verified, chain head {r['head']}"
-              + (f"; {r['legacy']} older events predate the full-row chain" if r["legacy"] else ""))
+              + (f"; {r['legacy']} older events predate the full-row chain" if r["legacy"] else "")
+              + (f"; all {a['anchored']} anchored heads present" if a else ""))
         return 0
     print(f"TAMPERED: {r['problem']} (event {r['event_id']}, after {r['checked']} verified events)")
     return 1

@@ -214,11 +214,7 @@ async def audit_verify(auth=Depends(require_admin)):
     from agentwall.audit.schema import HMAC_KEY, _conn, _close_conn
     con = _conn()
     try:
-        if hasattr(con, "autocommit"):  # PostgreSQL connection (DuckDB has no autocommit)
-            from agentwall.audit.postgres_queue import _Cur
-            with con.cursor() as cur:
-                return chain.verify_con(_Cur(cur), HMAC_KEY)
-        return chain.verify_con(con, HMAC_KEY)
+        return chain.verify_con(con, HMAC_KEY)  # DuckDB or schema.PGConnection
     finally:
         _close_conn(con)
 

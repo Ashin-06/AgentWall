@@ -80,3 +80,18 @@ def test_verify_endpoint_reports_the_chain(client):
                                     "tool_name": "list_directory", "arguments": {"path": "."}})
     r = client.get("/api/audit/verify").json()
     assert r["ok"] and r["checked"] >= 1
+
+
+def test_anchor_detects_deleting_the_newest_rows(tmp_path):
+    con = _db(0)
+    path = tmp_path / "heads.jsonl"
+    for i in range(3):
+        rec = chain.make_record(KEY, chain.head(con), event_id=f"e{i}", session_id="s", agent_id="a", call_id="c",
+                                tool_name="t", arguments="{}", verdict="PERMIT", reason="", details="{}",
+                                mitre_id="", source_fmt="x", latency_ms=0, shadow_block=False, key_id="v1", ts=1.0 + i)
+        con.execute(chain.insert_sql(), [rec[c] for c in chain.COLUMNS])
+        chain.anchor(rec, path)
+    assert chain.check_anchor(con, path)["ok"]
+    con.execute("DELETE FROM audit_events WHERE event_id = 'e2'")
+    assert chain.verify_con(con, KEY)["ok"]          # the shorter chain is still internally valid...
+    assert not chain.check_anchor(con, path)["ok"]   # ...but the exported head shows the deletion
