@@ -91,7 +91,7 @@ Submission write-up and demo script: [submission/](submission/).
 | Component | Description |
 |---|---|
 | **Natural Attribution Engine (NAE)** | Uses `psutil` process monitoring and `watchdog` filesystem events to identify which AI agent modified a file. No TLS interception or agent-side modification required. |
-| **HMAC-Chained Audit Logs** | Each log entry is cryptographically linked to the previous via HMAC-SHA256. Any modification to a past record breaks the chain. |
+| **HMAC-Chained Audit Logs** | Each entry's HMAC-SHA256 covers every stored field (tool arguments, reason and detection evidence included), a sequence number and the previous entry's hash, so editing, deleting, inserting or reordering a past record breaks the chain. Verify with `python -m agentwall.audit.chain` or `GET /api/audit/verify`. The key lives with the service: export the chain head off the host to protect against someone who holds both. |
 | **Honeytoken Active Defense** | Fake credentials are placed in the agent's context. If an agent uses them in a tool call, the event is flagged as a confirmed exfiltration attempt. |
 | **MITRE ATT&CK Mapping** | Tool calls that match policy rules are tagged with the corresponding MITRE ATT&CK technique ID. |
 | **Multi-Layer Detection Pipeline** | Four detection layers: deterministic policy rules, anomaly scoring (Isolation Forest), semantic injection detection, and cross-session campaign correlation. |

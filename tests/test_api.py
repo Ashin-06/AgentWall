@@ -23,11 +23,11 @@ def test_metrics_endpoint(client):
 
 def test_list_limits_are_bound_parameters():
     """get_sessions/get_violations pass LIMIT as a bound parameter and honour it."""
-    from agentwall.audit.schema import init_db, write_event, get_sessions, get_violations
+    from agentwall.audit.schema import init_db, get_sessions, get_violations
+    from agentwall.audit.write_queue import DBWriteQueue
     init_db()  # the in-memory DB does not outlive an earlier TestClient
     for i in range(3):
-        write_event(session_id=f"limit_{i}", agent_id="a", call_id=f"c{i}", tool_name="bash",
-                    arguments={}, verdict="BLOCK", reason="r", details={}, mitre_id=None,
-                    latency_ms=1.0)
+        DBWriteQueue.get()._sync_write((f"limit_{i}", "a", f"c{i}", "bash", {}, "BLOCK", "r", {}, "",
+                                        "test", 1.0, False, "test"))
     assert len(get_sessions(limit=2)) == 2
     assert len(get_violations(limit=1)) == 1

@@ -11,9 +11,6 @@ New in v2:
 import json
 import os
 import time
-import uuid
-import hashlib
-import hmac
 
 import duckdb
 
@@ -25,7 +22,8 @@ if not os.getenv("AGENTWALL_HMAC_KEY"):
 
 # Enterprise Multi-Tier Persistence (Issue 1)
 # Transactional: PostgreSQL (Sync) | Analytical: ClickHouse (Async)
-DB_URL = os.getenv("DATABASE_URL") or os.getenv("AGENTWALL_DB", "agentwall_v2.duckdb")
+DB_PATH = os.getenv("AGENTWALL_DB", "agentwall_v2.duckdb")  # the one default, used by every module
+DB_URL = os.getenv("DATABASE_URL") or DB_PATH
 # Key ID for rotation (Issue 3)
 KEY_ID = os.getenv("AGENTWALL_KEY_ID", "v1-dev")
 
@@ -50,9 +48,9 @@ def _conn():
 
     # Priority 3: AGENTWALL_DB
     # P1 Fix: Guard against incorrect/residual env vars from other projects (e.g. network_monitor)
-    db_path = os.getenv("AGENTWALL_DB", "agentwall.duckdb")
+    db_path = DB_PATH
     if "network_monitor" in db_path or "sqlite:" in db_path:
-        db_path = "agentwall.duckdb"
+        db_path = "agentwall_v2.duckdb"
     
     # Ensure path is absolute for Windows stability (unless in-memory)
     if db_path != ":memory:" and not os.path.isabs(db_path):
@@ -115,9 +113,14 @@ def init_db():
             shadow_block BOOLEAN DEFAULT FALSE,
             chain_hash  VARCHAR NOT NULL,
             key_id      VARCHAR NOT NULL,
-            ts          DOUBLE NOT NULL
+            ts          DOUBLE NOT NULL,
+            seq         BIGINT,
+            prev_hash   VARCHAR
         )
     """)
+    # Databases created before the full-row chain get the two chain columns added.
+    con.execute("ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS seq BIGINT")
+    con.execute("ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS prev_hash VARCHAR")
     con.execute("CREATE TABLE IF NOT EXISTS audit_roots (ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP, root TEXT)")
     con.execute("CREATE TABLE IF NOT EXISTS causal_graph (session_id VARCHAR PRIMARY KEY, graph_json TEXT)")
     for idx_sql in [
@@ -129,65 +132,6 @@ def init_db():
     ]:
         con.execute(idx_sql)
     _close_conn(con)
-
-
-def _last_hash_internal(con) -> str:
-    row = con.execute(
-        "SELECT chain_hash FROM audit_events ORDER BY ts DESC LIMIT 1"
-    ).fetchone()
-    return row[0] if row else "GENESIS"
-
-
-def write_event(
-    session_id: str, agent_id: str, call_id: str,
-    tool_name: str, arguments: dict,
-    verdict: str, reason: str, details: dict,
-    mitre_id: str = "", source_fmt: str = "unknown",
-    latency_ms: float = 0, shadow_block: bool = False,
-) -> str:
-    event_id   = str(uuid.uuid4())
-    ts         = time.time()
-    
-    con = _conn()
-    try:
-        prev_hash  = _last_hash_internal(con)
-        event_data = json.dumps({
-            "event_id": event_id, "session_id": session_id,
-            "agent_id": agent_id, "call_id": call_id,
-            "tool_name": tool_name, "verdict": verdict,
-            "mitre_id": mitre_id, "ts": ts,
-        }, sort_keys=True)
-        chain_hash = hmac.new(
-            HMAC_KEY.encode(),
-            (prev_hash + event_data).encode(),
-            hashlib.sha256,
-        ).hexdigest()
-
-        placeholder = _get_placeholder(con)
-        sql = f"""
-            INSERT INTO audit_events
-              (event_id, session_id, agent_id, call_id, tool_name,
-               arguments, verdict, reason, details, mitre_id,
-               source_fmt, latency_ms, shadow_block, chain_hash, key_id, ts)
-            VALUES ({",".join([placeholder]*16)})
-        """
-        
-        args = [
-            event_id, session_id, agent_id, call_id, tool_name,
-            json.dumps(arguments), verdict, reason, json.dumps(details), mitre_id,
-            source_fmt, latency_ms, shadow_block, chain_hash, KEY_ID, ts,
-        ]
-
-        if hasattr(con, "autocommit"): # Postgres
-            with con.cursor() as cur:
-                cur.execute(sql, args)  # vibeaudit: ignore[BE001] only the driver placeholder is interpolated; values are bound
-                con.commit()
-        else: # DuckDB
-            con.execute(sql, args)  # vibeaudit: ignore[BE001] only the driver placeholder is interpolated; values are bound
-            
-        return event_id
-    finally:
-        _close_conn(con)
 
 
 # --- Query helpers ------------------------------------------------------------

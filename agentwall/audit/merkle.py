@@ -14,9 +14,8 @@ Structure:
 """
 import hashlib
 import json
-import os
 
-DB_PATH = os.getenv("AGENTWALL_DB", "/tmp/agentwall.duckdb")
+from agentwall.audit.schema import DB_PATH
 
 
 def sha256(data: str | bytes) -> str:
@@ -61,7 +60,7 @@ def _proof_path(tree: list[list[str]], leaf_index: int) -> list[dict]:
 
 class MerkleAuditLog:
     def __init__(self):
-        self._db_path = os.getenv("AGENTWALL_DB", "agentwall.duckdb")
+        self._db_path = DB_PATH
 
     def _get_all_events(self, con=None) -> list[dict]:
         import duckdb
@@ -71,14 +70,15 @@ class MerkleAuditLog:
             close_later = True
             
         rows = con.execute(
-            "SELECT event_id, session_id, agent_id, tool_name, verdict, ts "
-            "FROM audit_events ORDER BY ts ASC"
+            # chain_hash covers every stored field, so the Merkle root does too.
+            "SELECT event_id, session_id, agent_id, tool_name, verdict, ts, chain_hash "
+            "FROM audit_events ORDER BY seq NULLS FIRST, ts ASC"
         ).fetchall()
         
         if close_later:
             con.close()
             
-        cols = ["event_id","session_id","agent_id","tool_name","verdict","ts"]
+        cols = ["event_id", "session_id", "agent_id", "tool_name", "verdict", "ts", "chain_hash"]
         return [dict(zip(cols, r)) for r in rows]
 
     def compute_root(self, con=None) -> str:
