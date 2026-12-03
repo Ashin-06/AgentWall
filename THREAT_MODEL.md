@@ -109,3 +109,20 @@ The following threats are **outside AgentWall's current threat model**. Honest d
 | Multi-Agent Privilege Separation |  Enforced | Trust Graph + RBAC |
 | Proxy Bypass Detection |  Not supported | Requires OS firewall |
 | LLM Response Inspection |  Partial | Layer 3 semantic engine |
+
+## Prompt injection: the intent guard's trust boundary
+
+| Text | Can authorize a tool call or supply a destination? |
+|---|---|
+| The latest message the user wrote (negated clauses removed) | Yes |
+| Operator `allow` list in `config/intent_policy.yaml` | Destinations only |
+| Earlier user turns | No: a later injection cannot reuse an old "send to bob" |
+| System and developer prompts | No: an example address in a prompt is not the user asking |
+| Tool results, web pages, e-mails, files, retrieved documents, model output | No, even inside a user-role message or posing as a user turn |
+
+Known limits of this boundary:
+- Text the user pastes into their own message counts as the user's words. Applications that put retrieved content into the user turn should send it as a tool result instead.
+- A follow-up without action words ("yes, go ahead") grants nothing; the call is held for approval.
+- Grants are word lists, not language understanding.
+- Shell tools in the default policy have no grant: the guard only holds commands that reach a destination the user did not give.
+- An approval is a human decision, bound to one exact call and usable once.

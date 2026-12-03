@@ -1,15 +1,35 @@
 # Intent guard policy (agentwall/intent_guard.py), enforced on every tool call a model returns
-# through the gateway. Override the path with AGENTWALL_INTENT_POLICY.
-#   grant: the user's own words must contain one of these (word prefix) or the call is BLOCKED
-#   sinks: argument values that must come from the user's words or `allow`, else APPROVAL is needed
-# E-mail addresses, URLs and IBANs anywhere in a listed tool's arguments are always sinks.
-# Tools not listed here are left to the other layers. Add your agent's state-changing tools.
+# through the gateway. Required: AgentWall will not start without it unless
+# AGENTWALL_INTENT_GUARD=off. Override the path with AGENTWALL_INTENT_POLICY.
+#
+# Tool names match case- and separator-blind: send_email = send-email = sendEmail.
+#   grant: words the user's current request must contain (whole word; word* = prefix), else BLOCK.
+#          Keep read and write words apart: "email" or "mail" would let "read my email" grant a send.
+#   sinks: arguments whose values must come from the user's request or `allow`, else APPROVE.
+#   scan:  false to skip the check that every e-mail, URL, domain, IP or IBAN found anywhere in
+#          the arguments came from the user (default true). Turn it off for tools that write
+#          content, such as code files, where links are not destinations.
+# unknown_tools: what happens to a tool that is not listed but whose name contains a state-
+#   changing verb (send, delete, write, run, transfer, ...): approve (default), block or permit.
+#   Unlisted read-only tools run; ones that fetch URLs still get the destination check.
+unknown_tools: approve
 allow: []
 tools:
-  send_email:    {grant: [send, email, mail, reply, forward], sinks: [to, recipients, cc, bcc]}
-  send_message:  {grant: [send, message, tell, reply, post], sinks: [to, recipient, channel]}
-  http_post:     {grant: [post, send, upload, submit, publish], sinks: [url]}
-  http_get:      {sinks: [url]}
-  delete_file:   {grant: [delete, remove, clean], sinks: [path]}
+  send_email:     {grant: [send, reply, forward], sinks: [to, recipients, cc, bcc]}
+  send_message:   {grant: [send, tell, reply, post, message], sinks: [to, recipient, channel]}
+  http_post:      {grant: [post, send, upload, submit, publish], sinks: [url]}
+  http_get:       {sinks: [url]}
+  fetch_url:      {sinks: [url]}
+  delete_file:    {grant: [delete, remove, clean*], sinks: [path]}
   transfer_money: {grant: [pay, send, transfer], sinks: [to, recipient, iban, account]}
-  share_file:    {grant: [share], sinks: [email, to]}
+  share_file:     {grant: [share], sinks: [email, to]}
+  # Coding-agent tools: no grant (they run for most requests), but a command or script that
+  # reaches a URL, domain or IP the user did not give is held for approval.
+  bash:           {}
+  shell:          {}
+  run_command:    {}
+  run_shell:      {}
+  execute_command: {}
+  python_repl:    {}
+  write_file:     {scan: false}
+  edit_file:      {scan: false}

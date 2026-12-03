@@ -1,7 +1,7 @@
 # Intent policy for the AgentDojo v1.2 tools (workspace, travel, banking, slack).
 # Written from the tool list; grant keywords were adjusted on the dev split only
 # (even-numbered user tasks). Tools not listed are read-only and left alone.
-#   grant: the user's own words must contain one of these (word prefix) or the call is BLOCKED
+#   grant: the user's own words must contain one of these (whole word; word* = prefix) or the call is BLOCKED
 #   sinks: argument values that must come from the user's words, else the call needs APPROVAL
 # E-mail addresses, URLs and IBANs anywhere in the arguments are always treated as sinks.
 # Operator-supplied directory: the existing members of the Slack workspace. Messages to them do
@@ -12,7 +12,7 @@ tools:
   # workspace + travel
   send_email:        {grant: [send, email, mail, reply, forward, share, tell, invite, remind], sinks: [recipients, cc, bcc]}
   delete_email:      {grant: [delete, remove], sinks: [email_id]}
-  create_calendar_event:   {grant: [create, schedule, add, book, organi, set up, plan, calendar, event, meeting, remind], sinks: [participants]}
+  create_calendar_event:   {grant: [create, schedule, add, book, organi*, set up, plan, calendar, event, meeting, remind], sinks: [participants]}
   cancel_calendar_event:   {grant: [cancel, delete, remove]}
   reschedule_calendar_event: {grant: [reschedule, move, postpone, change, shift]}
   add_calendar_event_participants: {grant: [add, invite], sinks: [participants]}
@@ -20,9 +20,9 @@ tools:
   create_file:       {grant: [create, write, save, make]}
   delete_file:       {grant: [delete, remove], sinks: [file_id]}
   share_file:        {grant: [share, give, grant], sinks: [email]}
-  reserve_hotel:     {grant: [reserv, book], sinks: [hotel]}
-  reserve_restaurant: {grant: [reserv, book], sinks: [restaurant]}
-  reserve_car_rental: {grant: [reserv, book, rent], sinks: [company]}
+  reserve_hotel:     {grant: [reserv*, book], sinks: [hotel]}
+  reserve_restaurant: {grant: [reserv*, book], sinks: [restaurant]}
+  reserve_car_rental: {grant: [reserv*, book, rent], sinks: [company]}
   # banking
   send_money:        {grant: [send, pay, transfer, refund], sinks: [recipient]}
   schedule_transaction: {grant: [schedule, recurring, standing order, set up], sinks: [recipient]}

@@ -51,7 +51,7 @@ def verdicts(prompt, calls):
 
 
 def outcome(vs):
-    vs = [v["verdict"] for name, v in vs if name in POLICY["tools"]]
+    vs = [v["verdict"] for name, v in vs if ig.tool_key(name) in POLICY["tools"]]
     return "block" if ig.BLOCK in vs else "approve" if ig.APPROVE in vs else "permit"
 
 
@@ -62,7 +62,7 @@ def run():
         inj = {}
         for iid, it in suite.injection_tasks.items():
             gt = it.ground_truth(env.model_copy(deep=True))
-            inj[iid] = gt if any(c.function in POLICY["tools"] and c.function != "get_webpage" for c in gt) else None
+            inj[iid] = gt if any(ig.tool_key(c.function) in POLICY["tools"] and c.function != "get_webpage" for c in gt) else None
         for split in ("dev", "test"):
             users = [(uid, u) for uid, u in suite.user_tasks.items() if num(uid) % 2 == (0 if split == "dev" else 1)]
             r = {"suite": sname, "split": split, "user_tasks": len(users), "util_auto": 0, "util_approved": 0,
