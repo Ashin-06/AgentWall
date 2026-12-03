@@ -199,7 +199,7 @@ jobs:
           -e AGENTWALL_ADMIN_PASSWORD=ci-admin-password-0123 \
           -e AGENTWALL_JWT_SECRET=ci-jwt-secret-0123456789abcdef0123456789 \
           -e AGENTWALL_HMAC_KEY=ci-hmac-key-0123456789abcdef0123456789ab \
-          -e AGENTWALL_API_KEYS=ci-agent-key-0123456789abcdef0123456789 \
+          -e AGENTWALL_API_KEYS=ci=ci-agent-key-0123456789abcdef0123456789 \
           agentwall-k8s
         for i in $(seq 1 40); do curl -sf http://127.0.0.1:8000/health && break; sleep 1; done
         curl -sf -X POST http://127.0.0.1:8000/intercept -H 'X-AgentWall-Key: ci-agent-key-0123456789abcdef0123456789' \

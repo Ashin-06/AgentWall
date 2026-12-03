@@ -192,6 +192,8 @@ async def intercept(request: Request, body: Dict[str, Any], auth=Depends(require
         raise HTTPException(status_code=422, detail="Invalid tool-call payload")
     # Route through ShadowMode wrapper which handles the evaluation
     payload = call.model_dump()
+    from agentwall.auth import resolve_agent
+    payload["agent_id"] = resolve_agent(auth, payload.get("agent_id"), "default")
     payload["approval_token"] = request.headers.get("X-AgentWall-Approval-Token")
     res = await app.state.proxy.observe(payload)
     return res
@@ -300,8 +302,10 @@ UPSTREAM_HOSTS = {
 async def universal_gateway(request: Request, target_host: str = "api.openai.com", auth=Depends(require_auth)):
     from agentwall import gateway
     body = await request.json()
-    agent_id = request.headers.get("X-AgentWall-Agent", "browser_intercept")
-    session_id = request.headers.get("X-AgentWall-Session", f"SESS_{int(time.time())}")
+    from agentwall.auth import resolve_agent
+    import uuid
+    agent_id = resolve_agent(auth, request.headers.get("X-AgentWall-Agent"), "browser_intercept")
+    session_id = request.headers.get("X-AgentWall-Session") or f"SESS_{uuid.uuid4().hex}"  # unguessable default
 
     # Identify protocol. The upstream key is attached to the forwarded request, so the
     # /v1/proxy target host must be a known provider, never caller-chosen (SSRF / key leak).

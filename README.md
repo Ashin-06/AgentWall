@@ -264,7 +264,7 @@ python -m uvicorn agentwall.main:app --host 127.0.0.1 --port 8000 --ws websocket
 
 ### Run with Docker Compose
 
-Put strong values for `AGENTWALL_ADMIN_PASSWORD`, `AGENTWALL_API_KEYS`, `AGENTWALL_JWT_SECRET` and `AGENTWALL_HMAC_KEY` in `.env` (for example `python -c "import secrets; print(secrets.token_hex(32))"`), then:
+Put strong values for `AGENTWALL_ADMIN_PASSWORD`, `AGENTWALL_API_KEYS` (one `agent_id=key` entry per agent: the key decides the agent identity, so a caller cannot claim another agent with a header), `AGENTWALL_JWT_SECRET` and `AGENTWALL_HMAC_KEY` in `.env` (for example `python -c "import secrets; print(secrets.token_hex(32))"`), then:
 
 ```bash
 docker compose up --build -d

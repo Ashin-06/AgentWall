@@ -13,7 +13,7 @@ kubectl -n agentwall port-forward svc/agentwall 8000:8000
 
 The pod runs with `AGENTWALL_ENV=production`, so it refuses to start unless the secret holds a
 strong `AGENTWALL_ADMIN_PASSWORD` (16+ chars), `AGENTWALL_JWT_SECRET` and `AGENTWALL_HMAC_KEY`
-(32+ chars each), and 32+ char `AGENTWALL_API_KEYS`. Change the image in `kustomization.yaml`.
+(32+ chars each), and 32+ char `AGENTWALL_API_KEYS`, each bound to its agent as `agent_id=key`. Change the image in `kustomization.yaml`.
 Non-secret settings (fail mode, policy profile, shadow mode, Ollama URL, log level) are in
 `configmap.yaml`; edit it and `kubectl apply -k deploy/k8s` again, then restart the pod.
 
