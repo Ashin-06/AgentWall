@@ -35,8 +35,11 @@ class PGConnection:
 
     def __init__(self, url):
         import psycopg2
+        import psycopg2.extras
         self._con = psycopg2.connect(url)
         self._con.autocommit = True
+        # Return JSON columns as text, as DuckDB does; callers json.loads() them.
+        psycopg2.extras.register_default_json(self._con, loads=lambda raw: raw)
         self.autocommit = True  # existing code checks this attribute to detect Postgres
 
     def execute(self, sql, params=None):
