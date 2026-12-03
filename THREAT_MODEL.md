@@ -40,7 +40,7 @@ AgentWall's primary adversary is a **compromised AI agent** - an autonomous agen
 
 | Threat | AgentWall Response |
 |---|---|
-| Agent claims to be a different agent (`agent_id` manipulation) | **Partially Mitigated**: `agent_id` is caller-supplied. The NAE cross-validates against OS process table. A mismatch raises an AUDIT event. |
+| Agent claims to be a different agent (`agent_id` manipulation) | **Mitigated** for API-key callers: each key in `AGENTWALL_API_KEYS` is bound to one agent (`agent_id=key`, required in production). A bound key always acts as its agent, a different `X-AgentWall-Agent` or body `agent_id` is rejected (403), and a bound identity cannot be claimed with any other credential. Default session IDs are random. The NAE cross-validates local processes against the OS process table. |
 | Rogue process spoofs a known agent name | **Mitigated**: Process table cross-validation via `psutil` checks PID, parent PID, and binary path - not just the process name string. |
 
 ### T - Tampering
