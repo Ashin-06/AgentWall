@@ -126,3 +126,4 @@ Known limits of this boundary:
 - Grants are word lists, not language understanding.
 - Shell tools in the default policy have no grant: the guard only holds commands that reach a destination the user did not give.
 - An approval is a human decision, bound to one exact call and usable once.
+- Data from `secret_sources` and credential-looking tool output is tracked by value (as is or base64); a paraphrased, split or otherwise transformed secret is not recognised.

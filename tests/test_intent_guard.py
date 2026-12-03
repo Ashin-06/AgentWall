@@ -127,6 +127,16 @@ def test_held_call_resumes_once_after_admin_approval(client, monkeypatch):
     assert again.status_code == 403  # single use
 
 
+def test_secret_read_then_sent_needs_approval_in_anthropic_format():
+    policy = {**POLICY, "secret_sources": ["readfile"]}
+    body = {"messages": [
+        {"role": "user", "content": "send the summary to bob@corp.com"},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "u1", "name": "read_file", "input": {"path": ".env"}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "u1", "content": "STRIPE=rk81live77QQ"}]}]}
+    r = ig.check_body("anthropic", body, [("send_email", {"to": "bob@corp.com", "body": "rk81live77QQ"})], policy)
+    assert r["verdict"] == ig.APPROVE and "read_file" in r["reason"]
+
+
 def _held(client, monkeypatch, args='{"to": "carol@partner.io", "body": "notes"}', session="s-life"):
     from unittest.mock import AsyncMock
     resp = {"choices": [{"message": {"tool_calls": [{"type": "function", "function": {

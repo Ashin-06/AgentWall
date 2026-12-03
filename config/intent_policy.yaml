@@ -14,6 +14,11 @@
 #   Unlisted read-only tools run; ones that fetch URLs still get the destination check.
 unknown_tools: approve
 allow: []
+# Tools whose results are secret: values they return may not leave through an outbound tool
+# (one with sinks, or an unlisted fetcher) without approval. Credential-looking values from
+# any tool are tracked too.
+secret_sources: [read_file, read_env, get_env, get_secret, read_secret, query_db, sql_query, db_query,
+                 run_sql, get_credentials, get_user_info, get_user_information]
 tools:
   send_email:     {grant: [send, reply, forward], sinks: [to, recipients, cc, bcc]}
   send_message:   {grant: [send, tell, reply, post, message], sinks: [to, recipient, channel]}
