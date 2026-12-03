@@ -13,13 +13,13 @@ import json
 import time
 import uuid
 import hashlib
-import hmac
 import os
 from dataclasses import dataclass
 from typing import Any
 
 import duckdb
-from agentwall.audit.schema import HMAC_KEY
+from agentwall.audit import chain
+from agentwall.audit.schema import DB_PATH, HMAC_KEY
 
 
 @dataclass
@@ -59,7 +59,7 @@ class DBWriteQueue:
         # Priority 1: PostgreSQL/DATABASE_URL
         db_url = os.getenv("DATABASE_URL")
         # Priority 2: AGENTWALL_DB
-        db_path = os.getenv("AGENTWALL_DB", "agentwall_v2.duckdb")
+        db_path = DB_PATH
         
         # P1 Fix: Guard against incorrect/residual env vars (e.g. network_monitor)
         if db_url and ("network_monitor" in db_url or "sqlite:" in db_url):
@@ -91,12 +91,7 @@ class DBWriteQueue:
                     continue
                 raise e
 
-        # P0 Fix: Resume HMAC chain from last DB hash
-        try:
-            row = self._con.execute("SELECT chain_hash FROM audit_events ORDER BY ts DESC LIMIT 1").fetchone()
-            self._prev_hash = row[0] if row else "GENESIS"
-        except Exception:
-            self._prev_hash = "GENESIS"
+        self._head = None  # (seq, chain_hash), read from the database before the first write
         self._lock    = asyncio.Lock()
 
     def start(self, loop: asyncio.AbstractEventLoop = None, broadcast_cb=None):
@@ -149,36 +144,20 @@ class DBWriteQueue:
                 self._queue.task_done()
 
     def _sync_write(self, row: tuple) -> str:
-        """Blocking write - runs in thread executor."""
+        """Blocking write - runs in thread executor. Every column goes into the HMAC chain."""
         (session_id, agent_id, call_id, tool_name,
          arguments, verdict, reason, details,
          mitre_id, source_fmt, latency_ms, shadow_block, key_id) = row
-
-        event_id   = str(uuid.uuid4())
-        ts         = time.time()
-        event_data = json.dumps({
-            "event_id": event_id, "session_id": session_id,
-            "verdict": verdict, "ts": ts,
-        }, sort_keys=True)
-        chain_hash = hmac.new(
-            HMAC_KEY.encode(),
-            (self._prev_hash + event_data).encode(),
-            hashlib.sha256,
-        ).hexdigest()
-
-        self._con.execute("""
-            INSERT INTO audit_events
-              (event_id,session_id,agent_id,call_id,tool_name,
-               arguments,verdict,reason,details,mitre_id,
-               source_fmt,latency_ms,shadow_block,chain_hash,key_id,ts)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-        """, [
-            event_id, session_id, agent_id, call_id, tool_name,
-            json.dumps(arguments), verdict, reason, json.dumps(details), mitre_id,
-            source_fmt, latency_ms, shadow_block, chain_hash, key_id, ts,
-        ])
-        self._prev_hash = chain_hash
-        return event_id
+        if self._head is None:
+            self._head = chain.head(self._con)
+        rec = chain.make_record(
+            HMAC_KEY, self._head, event_id=str(uuid.uuid4()), session_id=session_id, agent_id=agent_id,
+            call_id=call_id, tool_name=tool_name, arguments=json.dumps(arguments, default=str), verdict=verdict,
+            reason=reason, details=json.dumps(details, default=str), mitre_id=mitre_id, source_fmt=source_fmt,
+            latency_ms=latency_ms, shadow_block=shadow_block, key_id=key_id, ts=time.time())
+        self._con.execute(chain.insert_sql(), [rec[c] for c in chain.COLUMNS])
+        self._head = (rec["seq"], rec["chain_hash"])
+        return rec["event_id"]
 
     def stop(self):
         """Gracefully shutdown the queue and close connection."""
@@ -193,8 +172,8 @@ class DBWriteQueue:
             try:
                 from agentwall.audit.merkle import MerkleAuditLog
                 MerkleAuditLog().publish_root(con=self._con)
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"[DBWriteQueue] [WARNING] final Merkle checkpoint failed: {e}")
             self._con.close()
             self._con = None
         print("[DBWriteQueue] Connection closed.")
@@ -210,8 +189,11 @@ class DBWriteQueue:
             from cryptography.fernet import Fernet
             import base64
             # M-6 Fix: Use Fernet for actual encryption
-            key_bytes = HMAC_KEY.encode()[:32].ljust(32, b'\0')
-            key = base64.urlsafe_b64encode(key_bytes)
+            from cryptography.hazmat.primitives import hashes
+            from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+            # A separate key for spillover encryption, derived from the HMAC key (not the key itself).
+            key = base64.urlsafe_b64encode(HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
+                                                info=b"agentwall spillover v1").derive(HMAC_KEY.encode()))
             f_cipher = Fernet(key)
             
             ts = time.time()

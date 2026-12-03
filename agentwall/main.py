@@ -205,6 +205,22 @@ def require_admin(auth=Depends(require_auth)):
     return auth
 
 
+@app.get("/api/audit/verify")
+async def audit_verify(auth=Depends(require_admin)):
+    """Re-compute the full-row HMAC chain over every stored audit event."""
+    from agentwall.audit import chain
+    from agentwall.audit.schema import HMAC_KEY, _conn, _close_conn
+    con = _conn()
+    try:
+        if hasattr(con, "autocommit"):  # PostgreSQL connection (DuckDB has no autocommit)
+            from agentwall.audit.postgres_queue import _Cur
+            with con.cursor() as cur:
+                return chain.verify_con(_Cur(cur), HMAC_KEY)
+        return chain.verify_con(con, HMAC_KEY)
+    finally:
+        _close_conn(con)
+
+
 @app.get("/api/hitl/pending")
 async def hitl_pending(auth=Depends(require_admin)):
     from agentwall.hitl.manager import HITLManager

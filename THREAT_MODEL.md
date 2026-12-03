@@ -47,7 +47,7 @@ AgentWall's primary adversary is a **compromised AI agent** - an autonomous agen
 
 | Threat | AgentWall Response |
 |---|---|
-| Attacker modifies audit logs to hide actions | **Mitigated**: HMAC-chained log entries. Any modification of a past event breaks the chain hash, detectable via `VERIFICATION.md` procedure. |
+| Attacker modifies audit logs to hide actions | **Mitigated** against anyone without the HMAC key: each entry's HMAC covers every stored field, a sequence number and the previous hash, so edits, deletions, insertions and reordering are detected by `python -m agentwall.audit.chain` or `GET /api/audit/verify` (tested field by field in `tests/test_audit_chain.py`). **Not mitigated** against someone with both database and key access, or deletion of the newest entries: copy the chain head (or Merkle root) to storage the host cannot modify. Entries written before this chain format are reported as unverifiable. |
 | Attacker modifies `policy.yaml` to weaken rules | **Mitigated**: Policy file changes trigger a reload event that is itself logged. Production deployments should use read-only filesystem mounts. |
 | Agent manipulates its tool call arguments after inspection | **NOT Mitigated**: AgentWall inspects the call at the proxy boundary. If the agent has a side-channel to call the real API directly, the manipulation occurs outside inspection scope. |
 
@@ -102,7 +102,7 @@ The following threats are **outside AgentWall's current threat model**. Honest d
 
 | Property | Status | Mechanism |
 |---|---|---|
-| Audit Log Integrity |  Guaranteed | HMAC-SHA256 chain |
+| Audit Log Integrity | Verified (full-row chain; key holder and tail deletion need off-host anchoring) | HMAC-SHA256 chain over every field |
 | Attribution Non-Repudiation |  Guaranteed (logged) | OS process + timestamp |
 | Policy Enforcement |  Enforced at boundary | Compiled YAML rules |
 | Secret Exfiltration Detection |  High confidence | Honeytoken 0% FPR |

@@ -22,16 +22,16 @@ def test_empty_latency_has_no_invented_values():
 
 def test_failed_write_preserves_chain_head():
     queue = DBWriteQueue.__new__(DBWriteQueue)
-    queue._prev_hash = "previous-committed-hash"
+    queue._head = (5, "previous-committed-hash")
     queue._con = Mock()
     queue._con.execute.side_effect = RuntimeError("write failed")
     row = ("session", "agent", "call", "read", {}, "PERMIT", "ok", {}, "", "test", 1, False, "test")
     with pytest.raises(RuntimeError):
         queue._sync_write(row)
-    assert queue._prev_hash == "previous-committed-hash"
+    assert queue._head == (5, "previous-committed-hash")
     queue._con.execute.side_effect = None
     assert queue._sync_write(row)
-    assert queue._prev_hash != "previous-committed-hash"
+    assert queue._head[0] == 6 and queue._head[1] != "previous-committed-hash"
 
 
 def test_database_lock_never_terminates_processes(monkeypatch):
