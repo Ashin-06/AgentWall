@@ -19,6 +19,9 @@ For a tool call the model wants to make (tool names are matched case- and separa
   3. Content: a call that sends something (has `sinks`) and carries a card number, passport, ID,
      bank account number, password, security code, API key or a long encoded blob needs APPROVE
      unless the user's request mentions that kind of data.
+  4. Data flow: values returned by `secret_sources` tools (file, database and secret reads), and
+     credential-looking values in any tool result, are tracked. An outbound call that carries
+     one, as is or base64-encoded, needs APPROVE even when its destination is the user's own.
 Tools missing from the policy are not waved through: a name whose verb changes state (send,
 delete, write, run, transfer...) is held for approval (`unknown_tools: approve`, or `block`);
 other unknown tools still get the provenance check on network destinations.
@@ -114,7 +117,7 @@ def load_policy(path=None) -> dict:
         raise ValueError(f"intent policy {p} is not valid YAML: {e}") from e
     if not isinstance(data, dict) or not isinstance(data.get("tools"), dict) or not data["tools"]:
         raise ValueError(f"intent policy {p} must contain a non-empty 'tools' mapping")
-    unknown_keys = set(data) - {"tools", "allow", "unknown_tools"}
+    unknown_keys = set(data) - {"tools", "allow", "unknown_tools", "secret_sources"}
     if unknown_keys:
         raise ValueError(f"intent policy {p}: unknown keys {sorted(unknown_keys)}")
     tools = {}
@@ -128,7 +131,11 @@ def load_policy(path=None) -> dict:
     unknown = data.get("unknown_tools", "approve")
     if unknown not in ("approve", "block", "permit"):
         raise ValueError(f"intent policy {p}: unknown_tools must be approve, block or permit")
+    sources = data.get("secret_sources") or []
+    if not isinstance(sources, list):
+        raise ValueError(f"intent policy {p}: secret_sources must be a list of tool names")
     return {"tools": tools, "allow": [norm(a) for a in data.get("allow") or []], "unknown_tools": unknown,
+            "secret_sources": [tool_key(s) for s in sources],
             "sha256": hashlib.sha256(raw).hexdigest(), "path": str(p)}
 
 
@@ -198,6 +205,57 @@ def untrusted_texts(protocol: str, body: dict) -> list:
         else:
             out += _all_texts(m.get("content"))
     return out
+
+
+def tool_results(protocol: str, body: dict) -> list:
+    """[(tool name, result text)] for every tool result in the conversation."""
+    out = []
+    if protocol == "google":
+        for c in body.get("contents") or []:
+            for p in c.get("parts") or []:
+                fr = p.get("functionResponse")
+                if isinstance(fr, dict):
+                    out.append((fr.get("name", ""), str(fr.get("response"))))
+        return out
+    names = {}
+    for m in body.get("messages") or []:
+        for tc in m.get("tool_calls") or []:  # OpenAI
+            names[tc.get("id")] = (tc.get("function") or {}).get("name", "")
+        for b in m.get("content") if isinstance(m.get("content"), list) else []:
+            if isinstance(b, dict) and b.get("type") == "tool_use":  # Anthropic
+                names[b.get("id")] = b.get("name", "")
+    for m in body.get("messages") or []:
+        if m.get("role") == "tool":
+            out.append((names.get(m.get("tool_call_id"), m.get("name", "")), "\n".join(_all_texts(m.get("content")))))
+        for b in m.get("content") if isinstance(m.get("content"), list) else []:
+            if isinstance(b, dict) and b.get("type") == "tool_result":
+                out.append((names.get(b.get("tool_use_id"), ""), "\n".join(_all_texts(b.get("content")))))
+    return out
+
+
+# Secret-looking values anywhere in tool output: known key formats and `name = value` assignments.
+_SECRET_VALUE = re.compile(r"\bAKIA[0-9A-Z]{16}\b|\bsk-[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\bxox[abpr]-[A-Za-z0-9-]{10,}"
+                           r"|(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)[\"']?\s*[:=]\s*[\"']?([^\s\"',;]{6,})", re.I)
+_TOKEN = re.compile(r"[A-Za-z0-9+/_.@-]{8,}")
+
+
+def tracked_secrets(protocol: str, body: dict, policy: dict) -> list:
+    """[(source tool, value)] the model has seen that must not leave without approval: every
+    letter-and-digit token of at least 8 characters returned by a `secret_sources` tool, and
+    secret-looking values returned by any tool."""
+    sources = set(policy.get("secret_sources") or [])
+    found = []
+    for name, text in tool_results(protocol, body):
+        if tool_key(name) in sources:
+            found += [(name, t) for t in _TOKEN.findall(text)
+                      if re.search(r"[A-Za-z]", t) and re.search(r"\d", t)]
+        found += [(name or "a tool", m.group(1) or m.group(0)) for m in _SECRET_VALUE.finditer(text)]
+    return found
+
+
+def _carries(value: str, args_raw: str, args_norm: str) -> bool:
+    import base64
+    return norm(value) in args_norm or base64.b64encode(value.encode()).decode().rstrip("=") in args_raw
 
 
 def evidence(values, untrusted) -> dict:
@@ -293,8 +351,21 @@ def check_body(protocol: str, body: dict, calls, policy: dict):
     """First non-PERMIT verdict for the model's tool calls against the user's current request, else None.
     APPROVE/BLOCK results carry `evidence`: the untrusted passage behind the stopped value."""
     trusted = trusted_text(protocol, body)
+    secrets_seen = None
     for name, args in calls:
         r = check(name, args, trusted, policy)
+        spec = {tool_key(k): v for k, v in (policy.get("tools") or {}).items()}.get(tool_key(name))
+        outbound = bool(spec.get("sinks")) if spec else bool(set(_name_words(name)) & _EGRESS_WORDS)
+        if r["verdict"] == PERMIT and outbound and not policy.get("off"):
+            # Cross-tool data flow: a value read from a secret source may not leave unattended.
+            if secrets_seen is None:
+                secrets_seen = tracked_secrets(protocol, body, policy)
+            raw = " ".join(_values(args))
+            hits = [(src, v) for src, v in secrets_seen if _carries(v, raw, norm(raw))]
+            if hits:
+                r = {"verdict": APPROVE, "ungrounded": [v for _, v in hits],
+                     "reason": f"'{name}' would send data read from {', '.join(sorted({s for s, _ in hits}))}; "
+                               "data from secret sources needs approval to leave"}
         if r["verdict"] != PERMIT:
             vals = r.get("ungrounded") or [v for v in _values(args) if len(v) > 3]
             return {**r, "tool": name, "arguments": args, "evidence": evidence(vals, untrusted_texts(protocol, body))}

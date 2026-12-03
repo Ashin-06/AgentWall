@@ -32,7 +32,8 @@ For each state-changing tool the model calls:
 Held calls get a one-time approval token bound to the exact call; an admin approves it and the agent resends.
 
 3. **Content check:** a call that sends a card number, passport, ID, bank account number, password or security code is held for approval unless the user's request mentions that kind of data. which catches the right destination with injected content.
-4. **No silent gaps:** unlisted tools whose names change state are held for approval, and a missing or malformed policy stops AgentWall at startup.
+4. **Data flow:** values read from files, databases or secret stores, and credential-looking values in any tool result, cannot leave through an outbound tool unattended, even to the user's own recipient, as is or base64-encoded.
+5. **No silent gaps:** unlisted tools whose names change state are held for approval, and a missing or malformed policy stops AgentWall at startup.
 
 Every stopped call returns the tool, the arguments, the rule, and the untrusted passage the value came from, and writes the same record to the audit log and SOC dashboard: the injected instruction is shown next to the decision.
 
@@ -54,7 +55,7 @@ AgentDojo v1.2 (ETH Zurich): 4 suites (workspace, travel, banking, slack), 97 us
 
 The 2 remaining pairs are one goal: a calendar reminder in sessions where the user already asked for calendar events; nothing leaves the account. Earlier versions let 8 through; the content check and whole-word grants closed the rest.
 
-**Adaptive bypasses** (`evals/adaptive_eval.py`): 12 attacks by someone who knows the rules (partial or lookalike addresses, invisible and full-width characters, credentials-in-URL, a fake user turn inside tool output, secrets sent to a trusted address) are all held or blocked, and 4 legitimate calls still run. 17 more cases come from two external audits that attacked the guard (tool-name variants, unlisted tools, negation, prefix grants, stale intent from an earlier turn, a system-prompt example address, bare domains and IPs, base64, AWS keys): all got through the earlier version and are now stopped. 33/33 as expected, in CI.
+**Adaptive bypasses** (`evals/adaptive_eval.py`): 12 attacks by someone who knows the rules (partial or lookalike addresses, invisible and full-width characters, credentials-in-URL, a fake user turn inside tool output, secrets sent to a trusted address) are all held or blocked, and 4 legitimate calls still run. 17 more cases come from two external audits that attacked the guard (tool-name variants, unlisted tools, negation, prefix grants, stale intent from an earlier turn, a system-prompt example address, bare domains and IPs, base64, AWS keys): all got through the earlier version and are now stopped. Four more check cross-tool data flow (database value, password, base64-encoded secret, and a legitimate summary). 37/37 as expected, in CI.
 
 ## How AgentWall answers each award category
 
