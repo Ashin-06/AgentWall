@@ -157,6 +157,7 @@ class DBWriteQueue:
             latency_ms=latency_ms, shadow_block=shadow_block, key_id=key_id, ts=time.time())
         self._con.execute(chain.insert_sql(), [rec[c] for c in chain.COLUMNS])
         self._head = (rec["seq"], rec["chain_hash"])
+        chain.anchor(rec)
         return rec["event_id"]
 
     def stop(self):

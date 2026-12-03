@@ -27,12 +27,47 @@ DB_URL = os.getenv("DATABASE_URL") or DB_PATH
 # Key ID for rotation (Issue 3)
 KEY_ID = os.getenv("AGENTWALL_KEY_ID", "v1-dev")
 
+class PGConnection:
+    """A psycopg2 connection with DuckDB's `con.execute(sql, params)` interface, so every query
+    here runs on both databases. Translates `?` placeholders and the few DuckDB-only functions."""
+    _DIALECT = (("LIST(DISTINCT ", "array_agg(DISTINCT "),
+                ("json_extract_string(details, '$.policy.rule')", "(details::json #>> '{policy,rule}')"))
+
+    def __init__(self, url):
+        import psycopg2
+        import psycopg2.extras
+        self._con = psycopg2.connect(url)
+        self._con.autocommit = True
+        # Return JSON columns as text, as DuckDB does; callers json.loads() them.
+        psycopg2.extras.register_default_json(self._con, loads=lambda raw: raw)
+        self.autocommit = True  # existing code checks this attribute to detect Postgres
+
+    def execute(self, sql, params=None):
+        for duck, pg in self._DIALECT:
+            sql = sql.replace(duck, pg)
+        cur = self._con.cursor()
+        cur.execute(sql.replace("?", "%s"), params)
+        return cur
+
+    def cursor(self):
+        return self._con.cursor()
+
+    def commit(self):
+        self._con.commit()
+
+    def close(self):
+        self._con.close()
+
+
+def is_postgres_url(url) -> bool:
+    return bool(url) and url.startswith(("postgres://", "postgresql://"))
+
+
 def _conn():
     # Priority 1: PostgreSQL/DATABASE_URL
     db_url = os.getenv("DATABASE_URL")
-    if db_url and (db_url.startswith("postgres://") or db_url.startswith("postgresql://")):
-        import psycopg2
-        return psycopg2.connect(db_url)
+    if is_postgres_url(db_url):
+        return PGConnection(db_url)
     
     # Priority 2: Shared singleton connection from DBWriteQueue (Issue fix for Windows locking)
     print("[Schema] Accessing shared connection...")
@@ -109,11 +144,11 @@ def init_db():
             details     JSON,
             mitre_id    VARCHAR DEFAULT '',
             source_fmt  VARCHAR DEFAULT 'unknown',
-            latency_ms  DOUBLE DEFAULT 0,
+            latency_ms  DOUBLE PRECISION DEFAULT 0,
             shadow_block BOOLEAN DEFAULT FALSE,
             chain_hash  VARCHAR NOT NULL,
             key_id      VARCHAR NOT NULL,
-            ts          DOUBLE NOT NULL,
+            ts          DOUBLE PRECISION NOT NULL,
             seq         BIGINT,
             prev_hash   VARCHAR
         )
@@ -323,7 +358,7 @@ def get_latency_percentiles() -> dict:
 
 def save_causal_graph(session_id: str, graph_json: str):
     con = _conn()
-    con.execute("INSERT OR REPLACE INTO causal_graph VALUES (?, ?)", (session_id, graph_json))
+    con.execute("INSERT INTO causal_graph VALUES (?, ?) ON CONFLICT (session_id) DO UPDATE SET graph_json = excluded.graph_json", (session_id, graph_json))
     con.commit()
 
 def load_all_causal_graphs():

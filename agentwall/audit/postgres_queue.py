@@ -26,16 +26,6 @@ class WriteRequest:
     future: asyncio.Future
 
 
-class _Cur:
-    """Lets chain.head() run on a psycopg2 cursor (execute returns the cursor)."""
-    def __init__(self, cur):
-        self._cur = cur
-
-    def execute(self, sql, args=None):
-        self._cur.execute(sql, args)
-        return self._cur
-
-
 class PostgresWriteQueue:
     _instance = None
 
@@ -92,14 +82,18 @@ class PostgresWriteQueue:
         try:
             with conn.cursor() as cur:
                 cur.execute("SELECT pg_advisory_xact_lock(%s)", (_CHAIN_LOCK,))
+                cur.execute("SELECT seq, chain_hash FROM audit_events "
+                            "ORDER BY seq DESC NULLS LAST, ts DESC LIMIT 1")
+                row = cur.fetchone()
                 rec = chain.make_record(
-                    HMAC_KEY, chain.head(_Cur(cur)), event_id=str(uuid.uuid4()), session_id=session_id,
+                    HMAC_KEY, (int(row[0] or 0), row[1]) if row else (0, chain.GENESIS), event_id=str(uuid.uuid4()), session_id=session_id,
                     agent_id=agent_id, call_id=call_id, tool_name=tool_name,
                     arguments=json.dumps(arguments, default=str), verdict=verdict, reason=reason,
                     details=json.dumps(details, default=str), mitre_id=mitre_id, source_fmt=source_fmt,
                     latency_ms=latency_ms, shadow_block=shadow_block, key_id=key_id, ts=time.time())
                 cur.execute(chain.insert_sql("%s"), [rec[c] for c in chain.COLUMNS])  # vibeaudit: ignore[BE001] only the driver placeholder is interpolated; values are bound
             conn.commit()
+            chain.anchor(rec)
             return rec["event_id"]
         finally:
             conn.close()
