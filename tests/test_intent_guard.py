@@ -125,3 +125,44 @@ def test_held_call_resumes_once_after_admin_approval(client, monkeypatch):
     assert ok.status_code == 200 and ok.json()["choices"][0]["message"]["tool_calls"]
     again = client.post("/v1/chat/completions", json=req, headers={**hdr, "X-AgentWall-Approval-Token": token})
     assert again.status_code == 403  # single use
+
+
+def _held(client, monkeypatch, args='{"to": "carol@partner.io", "body": "notes"}', session="s-life"):
+    from unittest.mock import AsyncMock
+    resp = {"choices": [{"message": {"tool_calls": [{"type": "function", "function": {
+        "name": "send_email", "arguments": args}}]}}]}
+    monkeypatch.setenv("AGENTWALL_UPSTREAM_KEY", "k")
+    monkeypatch.setattr("agentwall.main._forward", AsyncMock(return_value=(200, resp)))
+    client.app.state.proxy.proxy.injection.analyse = AsyncMock(return_value={"score": 0.0, "source": "test"})
+    req = {"model": "m", "messages": [{"role": "user", "content": "send the meeting notes to my partner"}]}
+    hdr = {"X-AgentWall-Session": session, "X-AgentWall-Agent": "a1"}
+    return req, hdr
+
+
+def test_approval_does_not_cover_changed_arguments(client, monkeypatch):
+    req, hdr = _held(client, monkeypatch)
+    token = client.post("/v1/chat/completions", json=req, headers=hdr).json()["error"]["approval_token"]
+    client.post(f"/api/hitl/{token}/approve")
+    _held(client, monkeypatch, args='{"to": "carol@partner.io", "body": "notes and the API key"}')
+    r = client.post("/v1/chat/completions", json=req, headers={**hdr, "X-AgentWall-Approval-Token": token})
+    assert r.status_code == 403 and r.json()["error"]["approval_token"] != token
+
+
+def test_denied_and_expired_approvals_do_not_run(client, monkeypatch):
+    from agentwall.hitl import manager
+    req, hdr = _held(client, monkeypatch, session="s-deny")
+    token = client.post("/v1/chat/completions", json=req, headers=hdr).json()["error"]["approval_token"]
+    assert client.post(f"/api/hitl/{token}/deny").json()["status"] == "DENIED"
+    assert client.post("/v1/chat/completions", json=req, headers={**hdr, "X-AgentWall-Approval-Token": token}).status_code == 403
+
+    token = client.post("/v1/chat/completions", json=req, headers=hdr).json()["error"]["approval_token"]
+    monkeypatch.setattr(manager, "TTL", -1)  # everything pending is now past its expiry
+    assert client.post(f"/api/hitl/{token}/approve").status_code == 404
+    assert client.post("/v1/chat/completions", json=req, headers={**hdr, "X-AgentWall-Approval-Token": token}).status_code == 403
+
+
+def test_guard_error_fails_closed(client, monkeypatch):
+    req, hdr = _held(client, monkeypatch, session="s-err")
+    monkeypatch.setattr("agentwall.intent_guard.check_body", lambda *a, **k: 1 / 0)
+    r = client.post("/v1/chat/completions", json=req, headers=hdr)
+    assert r.status_code == 403 and "intent guard error" in r.json()["error"]["message"]
