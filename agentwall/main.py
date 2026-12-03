@@ -369,7 +369,11 @@ async def universal_gateway(request: Request, target_host: str = "api.openai.com
     approval = request.headers.get("X-AgentWall-Approval-Token")
     hitl = app.state.proxy.proxy.hitl
     for name, args in resp_calls:
-        intent = intent_guard.check_body(protocol, body, [(name, args)], INTENT_POLICY)
+        try:
+            intent = intent_guard.check_body(protocol, body, [(name, args)], INTENT_POLICY)
+        except Exception as e:  # fail closed: a guard error denies the call, never lets it through
+            intent = {"verdict": "BLOCK", "reason": f"intent guard error, call denied ({type(e).__name__})",
+                      "tool": name, "arguments": args, "evidence": {}}
         if not intent:
             continue
         held_call = {"session_id": session_id, "agent_id": agent_id, "tool_name": name, "arguments": args}
@@ -390,7 +394,9 @@ async def universal_gateway(request: Request, target_host: str = "api.openai.com
                "message": intent["reason"], "tool": name, "arguments": args,
                "evidence": intent["evidence"], "event_id": (event or {}).get("event_id")}
         if held:
+            from agentwall.hitl.manager import fingerprint
             err["approval_token"] = token
+            err["call_sha256"] = fingerprint(held_call)  # the approval covers only this exact call
             err["approve"] = (f"An admin approves with POST /api/hitl/{token}/approve; then resend the same request "
                               "with header X-AgentWall-Approval-Token. The token works once, for this exact call.")
         return JSONResponse(status_code=403, content={"error": err})
