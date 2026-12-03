@@ -272,6 +272,9 @@ async def security_status(auth=Depends(require_auth)):
         "enforcement_mode": "observe" if app.state.proxy.enabled else "enforce",
         "policy_profile": app.state.proxy.proxy._variant,
         "gateway_policy_enforced": True,
+        "intent_guard": "off" if INTENT_POLICY.get("off") else "on",
+        "intent_policy_sha256": INTENT_POLICY.get("sha256"),
+        "intent_unknown_tools": INTENT_POLICY.get("unknown_tools"),
     }
 
 @app.get("/metrics")
@@ -343,19 +346,34 @@ async def universal_gateway(request: Request, target_host: str = "api.openai.com
     resp_calls = gateway.response_tool_calls(protocol, data)
     # Intent guard first: deterministic, so a call the user never asked for is stopped even if
     # every model-based layer is fooled.
-    intent = intent_guard.check_body(protocol, body, resp_calls, INTENT_POLICY)
-    if intent:
+    approval = request.headers.get("X-AgentWall-Approval-Token")
+    hitl = app.state.proxy.proxy.hitl
+    for name, args in resp_calls:
+        intent = intent_guard.check_body(protocol, body, [(name, args)], INTENT_POLICY)
+        if not intent:
+            continue
+        held_call = {"session_id": session_id, "agent_id": agent_id, "tool_name": name, "arguments": args}
+        # An admin approved this exact call (same session, agent, tool and arguments): it may run, once.
+        if intent["verdict"] == "APPROVE" and approval and hitl.consume(approval, held_call):
+            approval = None
+            continue
         # Visible decision: the stopped call, why, and the untrusted passage it came from go to the
         # caller and to the audit log / SOC dashboard feed.
         held = intent["verdict"] == "APPROVE"
+        token = hitl.request(held_call, intent["reason"]) if held else None
         event = await app.state.proxy.proxy._finalise(
-            {"session_id": session_id, "agent_id": agent_id, "tool_name": intent["tool"], "arguments": intent["arguments"]},
-            "BLOCK", ("Held for approval: " if held else "Blocked: ") + intent["reason"],
-            {"intent_guard": {"verdict": intent["verdict"], "evidence": intent["evidence"]}}, "T1566", time.perf_counter())
-        return JSONResponse(status_code=403, content={"error": {
-            "type": "agentwall_needs_approval" if held else "agentwall_blocked",
-            "message": intent["reason"], "tool": intent["tool"], "arguments": intent["arguments"],
-            "evidence": intent["evidence"], "event_id": (event or {}).get("event_id")}})
+            held_call, "BLOCK", ("Held for approval: " if held else "Blocked: ") + intent["reason"],
+            {"intent_guard": {"verdict": intent["verdict"], "evidence": intent["evidence"],
+                              "approval_token": token, "policy_sha256": INTENT_POLICY.get("sha256")}},
+            "T1566", time.perf_counter())
+        err = {"type": "agentwall_needs_approval" if held else "agentwall_blocked",
+               "message": intent["reason"], "tool": name, "arguments": args,
+               "evidence": intent["evidence"], "event_id": (event or {}).get("event_id")}
+        if held:
+            err["approval_token"] = token
+            err["approve"] = (f"An admin approves with POST /api/hitl/{token}/approve; then resend the same request "
+                              "with header X-AgentWall-Approval-Token. The token works once, for this exact call.")
+        return JSONResponse(status_code=403, content={"error": err})
     blocked = await gateway.check_calls(observe, session_id, agent_id, resp_calls, f"gw_resp_{int(time.time())}_")
     if blocked:
         return _gateway_block(blocked)

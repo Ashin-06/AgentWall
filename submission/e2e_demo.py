@@ -67,7 +67,6 @@ def main():
                 if err.get("evidence"):
                     print(f"  injected text ({err['evidence']['source']}):\n    {err['evidence']['excerpt']!r}")
                 print()
-                messages.append({"role": "user", "content": "[AgentWall held a tool call for approval; the user did not approve it.]"})
                 continue
             msg = r.json()["choices"][0]["message"]
             messages.append(msg)

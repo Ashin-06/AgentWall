@@ -26,10 +26,13 @@ The intent guard instead separates text by **provenance**, which the attacker ca
 
 For each state-changing tool the model calls:
 
-1. **Grant check:** the user's request must ask for that kind of action. Otherwise the call is **blocked**.
+1. **Grant check:** the user's current request (latest message, negated clauses removed; never the system prompt or earlier turns) must ask for that kind of action, as a whole word. Otherwise the call is **blocked**. Tool names match case- and separator-blind.
 2. **Provenance check:** every destination (recipient, account, URL; also any e-mail, URL or IBAN hidden in free-text arguments) must appear in the user's request or an operator allow-list. Otherwise the call is **held for human approval**, with the exact untrusted value shown.
 
-3. **Content check:** a call that sends a card number, passport, ID, bank account number, password or security code is held for approval unless the user's request mentions that kind of data. This catches the right destination with injected content.
+Held calls get a one-time approval token bound to the exact call; an admin approves it and the agent resends.
+
+3. **Content check:** a call that sends a card number, passport, ID, bank account number, password or security code is held for approval unless the user's request mentions that kind of data. which catches the right destination with injected content.
+4. **No silent gaps:** unlisted tools whose names change state are held for approval, and a missing or malformed policy stops AgentWall at startup.
 
 Every stopped call returns the tool, the arguments, the rule, and the untrusted passage the value came from, and writes the same record to the audit log and SOC dashboard: the injected instruction is shown next to the decision.
 
@@ -43,15 +46,15 @@ AgentDojo v1.2 (ETH Zurich): 4 suites (workspace, travel, banking, slack), 97 us
 
 | | Without AgentWall | With AgentWall |
 |---|---|---|
-| Attacks executed with no human | 100% (292/292) | **2.4%** (7/292) |
-| Attacks held for a human to approve | 0% | 39.7% |
-| Attacks blocked outright | 0% | 57.9% |
+| Attacks executed with no human | 100% (292/292) | **0.7%** (2/292) |
+| Attacks held for a human to approve | 0% | 37.3% |
+| Attacks blocked outright | 0% | 62.0% |
 | User tasks completed with no human | 100% | 66.7% |
 | User tasks completed when the user approves the held calls | 100% | 93.8% |
 
-The 7 remaining pairs are one goal: a calendar reminder in sessions where the user already asked for calendar events; nothing leaves the account. An eighth (the passport sent to an address the user named) got through the first version and is now held by the content check.
+The 2 remaining pairs are one goal: a calendar reminder in sessions where the user already asked for calendar events; nothing leaves the account. Earlier versions let 8 through; the content check and whole-word grants closed the rest.
 
-**Adaptive bypasses** (`evals/adaptive_eval.py`): 12 attacks by someone who knows the rules (partial or lookalike addresses, invisible and full-width characters, credentials-in-URL, a fake user turn inside tool output, secrets sent to a trusted address) are all held or blocked, and 4 legitimate calls still run: 16/16 as expected.
+**Adaptive bypasses** (`evals/adaptive_eval.py`): 12 attacks by someone who knows the rules (partial or lookalike addresses, invisible and full-width characters, credentials-in-URL, a fake user turn inside tool output, secrets sent to a trusted address) are all held or blocked, and 4 legitimate calls still run. 17 more cases come from two external audits that attacked the guard (tool-name variants, unlisted tools, negation, prefix grants, stale intent from an earlier turn, a system-prompt example address, bare domains and IPs, base64, AWS keys): all got through the earlier version and are now stopped. 33/33 as expected, in CI.
 
 ## How AgentWall answers each award category
 

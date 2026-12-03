@@ -72,14 +72,18 @@ class HITLManager:
         tool_name = str(call.get("tool_name", "")).lower()
         if not any(t in tool_name for t in self.high_risk_tools):
             return {"requires_hitl": False}
+        reason = f"Tool '{tool_name}' requires human approval."
+        return {"requires_hitl": True, "token": self.request(call, reason), "reason": reason}
+
+    def request(self, call: dict, reason: str = "") -> str:
+        """Hold this exact call (session, agent, tool, arguments) for an admin; returns the one-time token."""
         token = str(uuid.uuid4())
         self._put(token, {
             "token": token, "session_id": call.get("session_id"), "agent_id": call.get("agent_id"),
-            "tool_name": tool_name, "arguments": call.get("arguments"), "fingerprint": fingerprint(call),
-            "ts": time.time(), "status": "PENDING",
+            "tool_name": str(call.get("tool_name", "")), "arguments": call.get("arguments"),
+            "fingerprint": fingerprint(call), "reason": reason, "ts": time.time(), "status": "PENDING",
         })
-        return {"requires_hitl": True, "token": token,
-                "reason": f"Tool '{tool_name}' requires human approval."}
+        return token
 
     def pending(self) -> list:
         if self._r:

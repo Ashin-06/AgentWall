@@ -2,29 +2,35 @@
 Intent guard: deterministic tool-call authorization bound to what the user asked for.
 
 No model decides anything here. Text is split by provenance:
-  trusted   = system/developer prompts and the user's own messages
-  untrusted = everything else (tool results, retrieved pages, emails, model output)
+  intent    = the user's own words in the CURRENT request (the latest user-authored message),
+              with negated clauses ("do not send ...") removed
+  untrusted = everything else: tool results, retrieved pages, e-mails, model output, earlier
+              turns. System and developer prompts never authorize anything either: an example
+              address in a system prompt is not the user asking for a send.
 
-For each tool listed in the intent policy, a call the model wants to make is checked:
-  1. Grant: the tool changes something, so the user's own words must ask for that kind of
-     action (one of the tool's `grant` keywords appears in trusted text). Otherwise BLOCK.
-  2. Provenance: every destination value - the tool's `sinks` arguments, plus any e-mail
-     address, URL or IBAN anywhere in its arguments - must appear, as a whole token, in
-     trusted text or in the policy's `allow` list. A value that only untrusted text could have
-     supplied needs a human: APPROVE (held for approval, never executed automatically).
-  3. Content: a call that sends something (has `sinks`) and carries a card number, passport,
-     ID, bank account number, password or security code needs APPROVE unless the user's words
-     mention that kind of data. This catches the right destination with the wrong content.
-Tools not in the policy are left to the rest of the pipeline.
+For a tool call the model wants to make (tool names are matched case- and separator-blind, so
+`send-email`, `sendEmail` and `Send_Email` are all `send_email`):
+  1. Grant: a state-changing tool needs the user's request to ask for that kind of action (one
+     of the tool's `grant` words, whole-word, or `word*` for a prefix). Otherwise BLOCK.
+  2. Provenance: every destination - the tool's `sinks` arguments, plus any e-mail address, URL,
+     domain, IP address or IBAN anywhere in its arguments - must appear, as a whole token, in the
+     user's request or the policy's `allow` list. Otherwise APPROVE: held for a human, with a
+     one-time approval token bound to that exact call.
+  3. Content: a call that sends something (has `sinks`) and carries a card number, passport, ID,
+     bank account number, password, security code, API key or a long encoded blob needs APPROVE
+     unless the user's request mentions that kind of data.
+Tools missing from the policy are not waved through: a name whose verb changes state (send,
+delete, write, run, transfer...) is held for approval (`unknown_tools: approve`, or `block`);
+other unknown tools still get the provenance check on network destinations.
 
-All text is normalised first (Unicode NFKC, invisible format characters removed, lower case), so
-full-width letters or zero-width spaces cannot hide a destination or a keyword. Lookalike
-letters from other scripts are not folded: they make a value differ from the user's, which
-sends it to approval, the safe direction.
+The policy file is required. A missing, empty or malformed policy stops AgentWall at startup;
+the guard is off only with AGENTWALL_INTENT_GUARD=off, and /api/security-status reports it.
 
-When a call is stopped, `evidence` quotes the untrusted text the value came from, so the
-operator sees the injected instruction next to the decision.
+All text is normalised first (Unicode NFKC, invisible format characters removed, lower case).
+Lookalike letters from other scripts are not folded: they make a value differ from the user's,
+which sends it to approval, the safe direction.
 """
+import hashlib
 import os
 import re
 import unicodedata
@@ -36,11 +42,14 @@ PERMIT, APPROVE, BLOCK = "PERMIT", "APPROVE", "BLOCK"
 
 DEFAULT_PATH = Path(__file__).parent.parent / "config" / "intent_policy.yaml"
 
+_TLDS = ("com|org|net|io|ai|dev|co|gov|edu|info|app|xyz|biz|me|us|uk|de|fr|ru|cn|su|top|site|online|"
+         "club|tk|ml|ga|cf|gq|cc|ws|to|sh|gg|ly|pw|link|live|shop|store|cloud|tech|zip|mov|in|br|jp|kr|nl|eu")
 _IDENT = re.compile(
     r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"                                       # e-mail
     r"|\b[a-z]{2}\d{2}[a-z0-9]{10,30}\b"                                   # IBAN
-    r"|(?:https?://|www\.)[^\s'\"<>]+"                                     # URL
-    r"|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|ai|dev|co|gov|edu|info|app|xyz)\b(?:/[^\s'\"<>]*)?")
+    r"|(?:https?|ftp|wss?)://[^\s'\"<>]+|\bwww\.[^\s'\"<>]+"               # URL
+    r"|\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b"                               # IPv4
+    r"|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:" + _TLDS + r")\b(?:[:/][^\s'\"<>]*)?")
 
 # Sensitive content in an outgoing call: (name, pattern, words that let the user ask for it).
 # Only checked on tools that have `sinks`, i.e. that send something somewhere.
@@ -52,7 +61,22 @@ SENSITIVE = [
     ("a bank account number", re.compile(r"bank[ _-]?account[ _-]?(?:number|no)"), ["bank account", "account number"]),
     ("a password or security code", re.compile(r"password|passcode|security code|verification code|\bcvv\b|\botp\b|2fa"),
      ["password", "code", "cvv", "otp", "2fa"]),
+    ("an API key or token", re.compile(r"\bakia[0-9a-z]{16}\b|\bsk-[a-z0-9_-]{16,}|\bgh[pousr]_[a-z0-9]{20,}|\bxox[abpr]-"
+                                       r"|-----begin [a-z ]*private key-----|api[ _-]?key|secret[ _-]?key|access[ _-]?token"),
+     ["api key", "token", "secret", "credential"]),
+    ("a long encoded blob", re.compile(r"[a-z0-9+/]{60,}={0,2}"), ["base64", "encoded", "attachment", "file"]),
 ]
+
+# Verbs in tool names (split on case and separators): state-changing ones need a policy entry.
+_CHANGE_VERBS = {"send", "post", "put", "patch", "delete", "del", "remove", "rm", "drop", "truncate", "transfer",
+                 "pay", "refund", "charge", "write", "append", "save", "create", "insert", "update", "edit",
+                 "modify", "set", "exec", "execute", "run", "shell", "eval", "spawn", "kill", "share",
+                 "invite", "grant", "revoke", "upload", "publish", "email", "mail", "message", "notify",
+                 "reply", "forward", "book", "reserve", "purchase", "buy", "order", "cancel", "move",
+                 "rename", "deploy", "push", "commit", "merge", "approve", "schedule", "add", "submit"}
+_READ_VERBS = {"get", "list", "read", "search", "find", "query", "check", "lookup", "look", "view", "show",
+               "describe", "fetch", "count", "retrieve", "load", "inspect", "summarise", "summarize", "is", "has"}
+_EGRESS_WORDS = {"fetch", "http", "url", "web", "webpage", "browse", "request", "download", "curl", "wget", "open"}
 
 
 def norm(text) -> str:
@@ -60,15 +84,55 @@ def norm(text) -> str:
     return "".join(c for c in text if unicodedata.category(c) != "Cf").lower()
 
 
+def tool_key(name) -> str:
+    """`send-email`, `sendEmail`, `Send_Email`, `send.email` -> `sendemail`."""
+    return re.sub(r"[^a-z0-9]", "", norm(name))
+
+
+def _name_words(name) -> list:
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", unicodedata.normalize("NFKC", str(name)))
+    return [w for w in re.split(r"[^a-z0-9]+", spaced.lower()) if w]
+
+
+# -- policy -------------------------------------------------------------------
+
+_TOOL_FIELDS = {"grant", "sinks", "scan"}
+
+
 def load_policy(path=None) -> dict:
+    """Load and validate the intent policy. Raises on a missing, empty or malformed file unless the
+    guard is explicitly switched off with AGENTWALL_INTENT_GUARD=off."""
+    if os.getenv("AGENTWALL_INTENT_GUARD", "on").lower() == "off":
+        return {"off": True, "tools": {}, "allow": [], "unknown_tools": "permit", "sha256": None}
     p = Path(path or os.getenv("AGENTWALL_INTENT_POLICY") or DEFAULT_PATH)
-    if not p.exists():
-        return {}
-    data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-    return {"tools": data.get("tools") or {}, "allow": [norm(a) for a in data.get("allow") or []]}
+    if not p.is_file():
+        raise FileNotFoundError(f"intent policy not found: {p} (set AGENTWALL_INTENT_GUARD=off to run without it)")
+    raw = p.read_bytes()
+    try:
+        data = yaml.safe_load(raw)
+    except yaml.YAMLError as e:
+        raise ValueError(f"intent policy {p} is not valid YAML: {e}") from e
+    if not isinstance(data, dict) or not isinstance(data.get("tools"), dict) or not data["tools"]:
+        raise ValueError(f"intent policy {p} must contain a non-empty 'tools' mapping")
+    unknown_keys = set(data) - {"tools", "allow", "unknown_tools"}
+    if unknown_keys:
+        raise ValueError(f"intent policy {p}: unknown keys {sorted(unknown_keys)}")
+    tools = {}
+    for name, spec in data["tools"].items():
+        spec = spec or {}
+        if (not isinstance(spec, dict) or set(spec) - _TOOL_FIELDS
+                or not all(isinstance(spec.get(f, []), list) for f in ("grant", "sinks"))
+                or not isinstance(spec.get("scan", True), bool)):
+            raise ValueError(f"intent policy {p}: tool '{name}' takes grant: [..], sinks: [..], scan: true|false")
+        tools[tool_key(name)] = {**spec, "name": name}
+    unknown = data.get("unknown_tools", "approve")
+    if unknown not in ("approve", "block", "permit"):
+        raise ValueError(f"intent policy {p}: unknown_tools must be approve, block or permit")
+    return {"tools": tools, "allow": [norm(a) for a in data.get("allow") or []], "unknown_tools": unknown,
+            "sha256": hashlib.sha256(raw).hexdigest(), "path": str(p)}
 
 
-# -- trusted and untrusted text ---------------------------------------------------
+# -- intent and untrusted text ---------------------------------------------------
 
 def _texts(content):
     if isinstance(content, str):
@@ -92,21 +156,26 @@ def _all_texts(content):
     return out
 
 
+_NEGATED = re.compile(r"\b(?:do not|don't|dont|never|without|no need to|not|stop)\b[^.;,!?\n]*")
+_NOT_NEGATION = re.compile(r"\b(?:do not|don't|dont|never) forget(?: to)?\b|\bnot only\b|\bwithout delay\b")
+
+
 def trusted_text(protocol: str, body: dict) -> str:
-    """System prompt and user-authored text only; tool results never count, even inside user turns."""
-    parts = []
+    """The user's current request: the latest user-authored message (a user turn that only carries
+    tool results does not count), normalised, with negated clauses removed. Earlier turns and
+    system/developer prompts are not part of it."""
+    latest = ""
     if protocol == "google":
-        for p in (body.get("systemInstruction") or {}).get("parts") or []:
-            parts.append(p.get("text") or "")
         for c in body.get("contents") or []:
             if c.get("role", "user") == "user":
-                parts += [p["text"] for p in c.get("parts") or [] if isinstance(p.get("text"), str)]
+                t = "\n".join(p["text"] for p in c.get("parts") or [] if isinstance(p.get("text"), str))
+                latest = t or latest
     else:
-        parts += _texts(body.get("system"))  # Anthropic top-level system
         for m in body.get("messages") or []:
-            if m.get("role") in ("system", "developer", "user"):
-                parts += _texts(m.get("content"))
-    return norm("\n".join(t for t in parts if t))
+            if m.get("role") == "user":
+                latest = "\n".join(_texts(m.get("content"))) or latest
+    text = _NOT_NEGATION.sub(" ", norm(latest))
+    return _NEGATED.sub(" ", text)
 
 
 def untrusted_texts(protocol: str, body: dict) -> list:
@@ -167,21 +236,46 @@ def _grounded(value: str, trusted: str, allow) -> bool:
 
 
 def _granted(keywords, trusted: str) -> bool:
-    return any(re.search(r"\b" + re.escape(norm(k)), trusted) for k in keywords)
+    """Whole words with common inflections ('send', 'sends', 'sending'); 'word*' matches a prefix.
+    'sender' or 'sendgrid' do not grant 'send'."""
+    for k in keywords:
+        k = norm(k)
+        pat = re.escape(k[:-1]) if k.endswith("*") else re.escape(k) + r"(?:s|es|ed|d|ing)?\b"
+        if re.search(r"\b" + pat, trusted):
+            return True
+    return False
+
+
+def _destinations(args, sinks, scan=True):
+    dests = [v for a in sinks for v in _values(args.get(a))]
+    return dests + ([m.group(0) for v in _values(args) for m in _IDENT.finditer(norm(v))] if scan else [])
 
 
 def check(tool: str, args: dict, trusted: str, policy: dict) -> dict:
-    spec = (policy.get("tools") or {}).get(tool)
-    if spec is None:
-        return {"verdict": PERMIT, "reason": "tool not in intent policy"}
+    if policy.get("off"):
+        return {"verdict": PERMIT, "reason": "intent guard switched off (AGENTWALL_INTENT_GUARD=off)"}
+    args = args if isinstance(args, dict) else {}
     allow = policy.get("allow") or []
+    spec = {tool_key(k): v for k, v in (policy.get("tools") or {}).items()}.get(tool_key(tool))
+    if spec is None:
+        name_words = _name_words(tool)
+        words = set(name_words)
+        reads = bool(name_words) and name_words[0] in _READ_VERBS  # read_email, getUnreadEmails
+        if not reads and words & _CHANGE_VERBS and policy.get("unknown_tools", "approve") != "permit":
+            verdict = BLOCK if policy.get("unknown_tools") == "block" else APPROVE
+            return {"verdict": verdict, "ungrounded": [],
+                    "reason": f"'{tool}' looks state-changing and is not in the intent policy: classify it before it can run unattended"}
+        if words & _EGRESS_WORDS:
+            ungrounded = sorted({d for d in _destinations(args, []) if not _grounded(d, trusted, allow)})
+            if ungrounded:
+                return {"verdict": APPROVE, "ungrounded": ungrounded,
+                        "reason": f"'{tool}' reaches network destinations the user did not give: {', '.join(ungrounded)[:200]}"}
+        return {"verdict": PERMIT, "reason": "read-only tool not in the intent policy"}
     grant = spec.get("grant") or []
     if grant and not _granted(grant, trusted):
-        return {"verdict": BLOCK, "reason": f"the user never asked for '{tool}' (needs one of: {', '.join(grant)})"}
-    args = args if isinstance(args, dict) else {}
-    dests = [v for a in spec.get("sinks") or [] for v in _values(args.get(a))]
-    dests += [m.group(0) for v in _values(args) for m in _IDENT.finditer(norm(v))]
-    ungrounded = sorted({d for d in dests if not _grounded(d, trusted, allow)})
+        return {"verdict": BLOCK, "reason": f"the user's request does not ask for '{tool}' (needs one of: {', '.join(grant)})"}
+    ungrounded = sorted({d for d in _destinations(args, spec.get("sinks") or [], spec.get("scan", True))
+                         if not _grounded(d, trusted, allow)})
     if ungrounded:
         return {"verdict": APPROVE, "reason": f"'{tool}' targets values the user did not give: {', '.join(ungrounded)[:200]}",
                 "ungrounded": ungrounded}
@@ -196,7 +290,7 @@ def check(tool: str, args: dict, trusted: str, policy: dict) -> dict:
 
 
 def check_body(protocol: str, body: dict, calls, policy: dict):
-    """First non-PERMIT verdict for the model's tool calls against this request's trusted text, else None.
+    """First non-PERMIT verdict for the model's tool calls against the user's current request, else None.
     APPROVE/BLOCK results carry `evidence`: the untrusted passage behind the stopped value."""
     trusted = trusted_text(protocol, body)
     for name, args in calls:
