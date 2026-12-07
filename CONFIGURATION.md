@@ -20,7 +20,9 @@ Copy `.env.example` to `.env` to customize settings:
 Located in `config/policy.yaml`, this file defines what actions are allowed.
 
 ### Operational Modes
-- **Shadow Mode (`audit`)**: AgentWall logs everything but blocks nothing. Perfect for baselining.
+- **Shadow Mode (`AGENTWALL_SHADOW_MODE=1`)**: blocks from the detectors still being tuned (injection classifier, RAG-poisoning detector, causal-chain patterns, anomaly scoring) are logged as `would_block` and let through, for baselining. Everything else is still enforced: Layer 1 policy, RBAC, rate limits, honeytoken lockdown, trust-graph delegation, human approval and the intent guard.
+- **Human approval classes**: a tool whose name says it moves money, destroys data, needs privilege or touches credentials (`AGENTWALL_HITL_CLASSES`, default `financial_transfer,destructive_write,privileged,credential_access`; names are split on case and separators, so `sendPayment` counts) is held for approval. `AGENTWALL_HITL_TOOLS` adds exact names.
+- **Degraded detection**: if the injection detector raises, a high-risk call is denied; other calls fall back to the heuristic and the result is marked `degraded`.
 - **Enforced Mode (`enforced`)**: AgentWall actively blocks tools or payloads that violate the security policy.
 
 ```yaml

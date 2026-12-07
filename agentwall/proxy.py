@@ -317,7 +317,7 @@ class AgentWallProxy:
         
         if is_high_risk or not self._shadow_mode_active or is_warming or is_eval:
             # Synchronous Blocking Path (Zero-Tolerance for high-priv/destructive tools)
-            injection_res = await self._run_semantic_guard(call)
+            injection_res = await self._run_semantic_guard(call, high_risk=is_high_risk)
             if injection_res["score"] >= 0.8:
                 return await self._finalise(call, BLOCK, f"Injection: {injection_res['reasoning']}", {"injection": injection_res}, "T1566", t_start)
         else:
@@ -367,17 +367,24 @@ class AgentWallProxy:
             None, t_start
         )
 
-    async def _run_semantic_guard(self, call: dict) -> dict:
-        """Core semantic evaluation with circuit breaker protection."""
+    async def _run_semantic_guard(self, call: dict, high_risk: bool = False) -> dict:
+        """Core semantic evaluation with circuit breaker protection.
+
+        Degraded detection is explicit: while the breaker is open the heuristic decides and the
+        result says `degraded`. If the detector raises, a high-risk call is denied (fail closed);
+        a lower-risk call falls back to the heuristic, marked degraded."""
         # Half-open after 30 s, otherwise one failure would disable this layer for good.
         # While open, skip the model (and its 7 s timeout) and use the heuristic directly.
         if self.breaker_open:
-            return self._heuristic_guard(call)
+            return {**self._heuristic_guard(call), "degraded": True}
         try:
             res = await self.injection.analyse(call)
         except Exception as e:
             self._record_semantic_failure()
-            return {"score": 0.6, "reasoning": f"Fallback: Semantic engine failure ({e})"}
+            if high_risk:
+                return {"score": 1.0, "degraded": True,
+                        "reasoning": f"Injection detector unavailable ({type(e).__name__}); high-risk call denied"}
+            return {**self._heuristic_guard(call), "degraded": True}
         if res.get("error"):
             # The classifier already fell back to the heuristic; the model itself failed.
             self._record_semantic_failure()
