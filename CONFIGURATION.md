@@ -115,4 +115,3 @@ python -m agentwall.layer3.classifier --download   # ~740 MB into $AGENTWALL_MOD
 - **Chain anchor** (optional): `AGENTWALL_AUDIT_ANCHOR=/path/heads.jsonl` appends each new chain head
   to that file. Ship it to storage the host cannot modify, then run
   `python -m agentwall.audit.chain <db> --anchor heads.jsonl` (DuckDB) or `GET /api/audit/verify`.
-
