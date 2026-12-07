@@ -93,18 +93,6 @@ python -m agentwall.layer3.classifier --download   # ~740 MB into $AGENTWALL_MOD
 | `AGENTWALL_LLM_SECOND_OPINION` | `1` | `0` skips the LLM and uses classifier + heuristics only (about 25 ms instead of 1-4 s) |
 
 
-## Audit storage
-
-- **DuckDB** (default): `AGENTWALL_DB` (default `agentwall_v2.duckdb`). Single process only.
-- **PostgreSQL**: set `DATABASE_URL=postgresql://...` and install `psycopg2-binary`. Required for
-  more than one replica. CI runs the service against a real PostgreSQL 16 server (`postgres` job,
-  `tests/test_postgres.py`): startup, writes, the dashboard API, and chain verification. Writers
-  take a transaction-scoped advisory lock, so several replicas append to one chain.
-- **Chain anchor** (optional): `AGENTWALL_AUDIT_ANCHOR=/path/heads.jsonl` appends each new chain head
-  to that file. Ship it to storage the host cannot modify, then run
-  `python -m agentwall.audit.chain <db> --anchor heads.jsonl` (DuckDB) or `GET /api/audit/verify`.
-
-
 ## Operations
 
 - **Rate limits across replicas**: with `REDIS_URL` set, per-agent call counts (per second and per
@@ -116,3 +104,15 @@ python -m agentwall.layer3.classifier --download   # ~740 MB into $AGENTWALL_MOD
   intent policy is loaded (or explicitly off). The Kubernetes readiness probe uses `/ready`.
 - **Session events**: `GET /api/sessions/{id}?limit=500&after=<ts>` returns at most `limit`
   (1-1000) events in time order; pass the last event's `ts` as `after` for the next page.
+
+## Audit storage
+
+- **DuckDB** (default): `AGENTWALL_DB` (default `agentwall_v2.duckdb`). Single process only.
+- **PostgreSQL**: set `DATABASE_URL=postgresql://...` and install `psycopg2-binary`. Required for
+  more than one replica. CI runs the service against a real PostgreSQL 16 server (`postgres` job,
+  `tests/test_postgres.py`): startup, writes, the dashboard API, and chain verification. Writers
+  take a transaction-scoped advisory lock, so several replicas append to one chain.
+- **Chain anchor** (optional): `AGENTWALL_AUDIT_ANCHOR=/path/heads.jsonl` appends each new chain head
+  to that file. Ship it to storage the host cannot modify, then run
+  `python -m agentwall.audit.chain <db> --anchor heads.jsonl` (DuckDB) or `GET /api/audit/verify`.
+
