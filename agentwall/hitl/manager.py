@@ -11,6 +11,7 @@ Tokens live in Redis when REDIS_URL is set (shared across replicas), otherwise i
 import hashlib
 import json
 import os
+import threading
 import time
 import uuid
 
@@ -63,6 +64,7 @@ class HITLManager:
         self.classes = {c.strip() for c in wanted.split(",") if c.strip()}
         self.extra_tools = {t.strip().lower() for t in os.getenv("AGENTWALL_HITL_TOOLS", "").split(",") if t.strip()}
         self._local = {}
+        self._lock = threading.Lock()
 
     # -- storage -------------------------------------------------------------
     def _get(self, token):
@@ -113,13 +115,29 @@ class HITLManager:
             entries = [self._get(t) for t in list(self._local)]
         return sorted((e for e in entries if e and e["status"] == "PENDING"), key=lambda e: e["ts"])
 
-    def decide(self, token: str, approve: bool) -> bool:
-        entry = self._get(token)
-        if not entry or entry["status"] != "PENDING":
-            return False
-        entry["status"] = "APPROVED" if approve else "DENIED"
-        self._put(token, entry)
-        return True
+    _DECIDE_LUA = """
+    local raw = redis.call('GET', KEYS[1])
+    if not raw then return 0 end
+    local e = cjson.decode(raw)
+    if e['status'] ~= 'PENDING' then return 0 end
+    e['status'] = ARGV[1]; e['decided_by'] = ARGV[2]; e['decided_at'] = tonumber(ARGV[3]); e['decision_reason'] = ARGV[4]
+    redis.call('SET', KEYS[1], cjson.encode(e), 'KEEPTTL')
+    return 1
+    """
+
+    def decide(self, token: str, approve: bool, approver: str = "", reason: str = "") -> bool:
+        """Move a PENDING approval to exactly one terminal state. Concurrent decisions cannot
+        overwrite each other: the first wins, the rest get False."""
+        status, now = ("APPROVED" if approve else "DENIED"), time.time()
+        if self._r:
+            return bool(self._r.eval(self._DECIDE_LUA, 1, _PREFIX + token, status, approver, now, reason))
+        with self._lock:
+            entry = self._get(token)
+            if not entry or entry["status"] != "PENDING":
+                return False
+            entry.update(status=status, decided_by=approver, decided_at=now, decision_reason=reason)
+            self._put(token, entry)
+            return True
 
     def consume(self, token: str, call: dict) -> bool:
         """True once, for an approved token whose fingerprint matches this exact call."""

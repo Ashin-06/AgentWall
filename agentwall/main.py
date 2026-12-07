@@ -211,10 +211,10 @@ def require_admin(auth=Depends(require_auth)):
 async def audit_verify(auth=Depends(require_admin)):
     """Re-compute the full-row HMAC chain over every stored audit event."""
     from agentwall.audit import chain
-    from agentwall.audit.schema import HMAC_KEY, _conn, _close_conn
+    from agentwall.audit.schema import _conn, _close_conn
     con = _conn()
     try:
-        return chain.verify_con(con, HMAC_KEY)  # DuckDB or schema.PGConnection
+        return chain.verify_con(con, chain.keyring())  # DuckDB or schema.PGConnection
     finally:
         _close_conn(con)
 
@@ -227,17 +227,17 @@ async def hitl_pending(auth=Depends(require_admin)):
 
 @app.post("/api/hitl/{token}/approve")
 async def hitl_approve(token: str, auth=Depends(require_admin)):
-    return _hitl_decide(token, True)
+    return _hitl_decide(token, True, auth)
 
 
 @app.post("/api/hitl/{token}/deny")
 async def hitl_deny(token: str, auth=Depends(require_admin)):
-    return _hitl_decide(token, False)
+    return _hitl_decide(token, False, auth)
 
 
-def _hitl_decide(token: str, approve: bool):
+def _hitl_decide(token: str, approve: bool, auth: dict = None):
     from agentwall.hitl.manager import HITLManager
-    if not HITLManager.instance().decide(token, approve):
+    if not HITLManager.instance().decide(token, approve, approver=str((auth or {}).get("sub", ""))):
         raise HTTPException(status_code=404, detail="No pending approval with that token")
     return {"token": token, "status": "APPROVED" if approve else "DENIED"}
 

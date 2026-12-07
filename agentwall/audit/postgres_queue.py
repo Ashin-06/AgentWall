@@ -44,6 +44,13 @@ class PostgresWriteQueue:
 
     def start(self, loop: asyncio.AbstractEventLoop = None, broadcast_cb=None):
         self._broadcast_cb = broadcast_cb
+        if os.getenv("AGENTWALL_AUDIT_ANCHOR"):
+            from agentwall.audit.schema import PGConnection
+            con = PGConnection(self.db_url)
+            try:
+                chain.catch_up_anchor(con)  # events committed but never exported (crash window)
+            finally:
+                con.close()
         self._task = asyncio.ensure_future(self._drain())
 
     def stop(self):

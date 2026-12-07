@@ -8,7 +8,6 @@ data:
   AGENTWALL_ENV: production
   AGENTWALL_DB: /data/agentwall.duckdb
   AGENTWALL_MODEL_DIR: /data/models
-  AGENTWALL_SPILLOVER_LOG: /data/audit_spillover.log
   AGENTWALL_FAIL_MODE: closed          # block when the pipeline errors or times out
   AGENTWALL_POLICY_PROFILE: standard
   AGENTWALL_SHADOW_MODE: "0"           # "1" = log verdicts without blocking

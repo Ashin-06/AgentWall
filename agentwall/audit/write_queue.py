@@ -12,7 +12,6 @@ import asyncio
 import json
 import time
 import uuid
-import hashlib
 import os
 from dataclasses import dataclass
 from typing import Any
@@ -150,6 +149,7 @@ class DBWriteQueue:
          mitre_id, source_fmt, latency_ms, shadow_block, key_id) = row
         if self._head is None:
             self._head = chain.head(self._con)
+            chain.catch_up_anchor(self._con)  # events committed but never exported (crash window)
         rec = chain.make_record(
             HMAC_KEY, self._head, event_id=str(uuid.uuid4()), session_id=session_id, agent_id=agent_id,
             call_id=call_id, tool_name=tool_name, arguments=json.dumps(arguments, default=str), verdict=verdict,
@@ -182,32 +182,6 @@ class DBWriteQueue:
     async def flush(self):
         """Wait until all pending writes are done."""
         await self._queue.join()
-
-    def _spill_to_disk(self, req: WriteRequest):
-        """[SOC2 COMPLIANCE] Encrypted Emergency spillover."""
-        spill_path = os.getenv("AGENTWALL_SPILLOVER_LOG", "audit_spillover.log")
-        try:
-            from cryptography.fernet import Fernet
-            import base64
-            # M-6 Fix: Use Fernet for actual encryption
-            from cryptography.hazmat.primitives import hashes
-            from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-            # A separate key for spillover encryption, derived from the HMAC key (not the key itself).
-            key = base64.urlsafe_b64encode(HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
-                                                info=b"agentwall spillover v1").derive(HMAC_KEY.encode()))
-            f_cipher = Fernet(key)
-            
-            ts = time.time()
-            data = json.dumps({"ts": ts, "row": req.row, "sig": hashlib.sha256(str(req.row).encode()).hexdigest()})
-            encrypted = f_cipher.encrypt(data.encode()).decode()
-            
-            with open(spill_path, "a") as f_out:
-                f_out.write(encrypted + "\n")
-            print(f"[DBWriteQueue] [CRITICAL] Database unreachable. Encrypted event spilled to {spill_path}")
-            if not req.future.done():
-                req.future.set_result("spilled_to_disk_encrypted")
-        except Exception as e:
-            print(f"[DBWriteQueue] [PANIC] Failed to encrypt/spill to disk: {e}")
 
     def queue_size(self) -> int:
         return self._queue.qsize()
