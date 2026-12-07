@@ -20,6 +20,24 @@ except ImportError:
     redis = None
 
 TTL = int(os.getenv("AGENTWALL_HITL_TTL", "3600"))
+
+# Capability classes from the verbs and nouns in a tool's name (split on case and separators, so
+# sendPayment, send-payment and SEND_PAYMENT agree). Approval is required for the classes in
+# AGENTWALL_HITL_CLASSES; AGENTWALL_HITL_TOOLS adds exact tool names.
+RISK_WORDS = {
+    "financial_transfer": {"pay", "payment", "payments", "transfer", "refund", "charge", "wire", "withdraw",
+                           "purchase", "buy", "payout", "invoice"},
+    "destructive_write": {"delete", "drop", "truncate", "destroy", "wipe", "purge", "rm", "erase", "format", "kill"},
+    "privileged": {"sudo", "root", "chmod", "chown", "privilege", "privileged", "grant", "escalate", "admin"},
+    "credential_access": {"credential", "credentials", "secret", "secrets", "password", "passwords", "apikey",
+                          "keyring", "vault", "token", "tokens"},
+}
+
+
+def risk_classes(tool_name: str) -> set:
+    from agentwall.intent_guard import _name_words
+    words = set(_name_words(tool_name))
+    return {cls for cls, vocab in RISK_WORDS.items() if words & vocab}
 _PREFIX = "hitl:token:"
 
 
@@ -41,7 +59,9 @@ class HITLManager:
     def __init__(self):
         self.redis_url = os.getenv("REDIS_URL")
         self._r = redis.from_url(self.redis_url, decode_responses=True) if (redis and self.redis_url) else None
-        self.high_risk_tools = ["delete_db", "send_payment", "drop_table", "sudo_command"]
+        wanted = os.getenv("AGENTWALL_HITL_CLASSES", "financial_transfer,destructive_write,privileged,credential_access")
+        self.classes = {c.strip() for c in wanted.split(",") if c.strip()}
+        self.extra_tools = {t.strip().lower() for t in os.getenv("AGENTWALL_HITL_TOOLS", "").split(",") if t.strip()}
         self._local = {}
 
     # -- storage -------------------------------------------------------------
@@ -69,10 +89,11 @@ class HITLManager:
 
     # -- API -----------------------------------------------------------------
     def check_hitl_required(self, call: dict) -> dict:
+        classes = risk_classes(str(call.get("tool_name", ""))) & self.classes  # before lower(): sendPayment
         tool_name = str(call.get("tool_name", "")).lower()
-        if not any(t in tool_name for t in self.high_risk_tools):
+        if not classes and tool_name not in self.extra_tools:
             return {"requires_hitl": False}
-        reason = f"Tool '{tool_name}' requires human approval."
+        reason = f"Tool '{tool_name}' requires human approval ({', '.join(sorted(classes)) or 'listed in AGENTWALL_HITL_TOOLS'})."
         return {"requires_hitl": True, "token": self.request(call, reason), "reason": reason}
 
     def request(self, call: dict, reason: str = "") -> str:

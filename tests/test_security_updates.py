@@ -13,14 +13,49 @@ from agentwall.shadow import ShadowMode
 from agentwall.layer2.causal_graph import CausalGraphDetector
 
 
-@pytest.mark.parametrize("enabled,verdict", [("0", "BLOCK"), ("1", "PERMIT")])
-def test_shadow_mode_honors_setting(monkeypatch, enabled, verdict):
+@pytest.mark.parametrize("cause", ["policy", "rbac", "rate", "honeytoken", "lockdown", "global_lockdown",
+                                   "trust_graph", "hitl", "intent_guard"])
+@pytest.mark.parametrize("enabled", ["0", "1"])
+def test_shadow_mode_never_overrides_enforced_blocks(monkeypatch, enabled, cause):
+    """AW-01: authorization, rate limits, lockdowns and approvals are enforced even in shadow mode."""
     monkeypatch.setenv("AGENTWALL_SHADOW_MODE", enabled)
-    original = {"verdict": "BLOCK", "reason": "policy"}
+    original = {"verdict": "BLOCK", "reason": cause, "details": {cause: {}}}
+    result = asyncio.run(ShadowMode(Mock(evaluate=AsyncMock(return_value=original))).observe({}))
+    assert result["verdict"] == result["enforced_verdict"] == "BLOCK"
+    assert result["shadow_mode"] is (enabled == "1")
+
+
+@pytest.mark.parametrize("enabled,verdict", [("0", "BLOCK"), ("1", "PERMIT")])
+def test_shadow_mode_only_suppresses_detector_blocks(monkeypatch, enabled, verdict):
+    monkeypatch.setenv("AGENTWALL_SHADOW_MODE", enabled)
+    original = {"verdict": "BLOCK", "reason": "Injection", "details": {"injection": {"score": 0.9}}}
     result = asyncio.run(ShadowMode(Mock(evaluate=AsyncMock(return_value=original))).observe({}))
     assert result["verdict"] == verdict
-    assert result["shadow_mode"] is (enabled == "1")
+    assert result.get("would_block", False) is (enabled == "1")
     assert original["verdict"] == "BLOCK"
+
+
+def test_detector_failure_denies_high_risk_calls():
+    """AW-03: an exception in the injection detector blocks a high-risk call instead of scoring 0.6."""
+    proxy = AgentWallProxy()
+    real = proxy.injection
+    proxy._injection = Mock(analyse=AsyncMock(side_effect=RuntimeError("model down")),
+                            _collect_text=real._collect_text)
+    call = {"tool_name": "send_email", "arguments": {"to": "x@y.io"}, "context": ""}
+    high = asyncio.run(proxy._run_semantic_guard(call, high_risk=True))
+    low = asyncio.run(proxy._run_semantic_guard(call, high_risk=False))
+    assert high["score"] >= 0.8 and high["degraded"]
+    assert low["degraded"]
+
+
+@pytest.mark.parametrize("tool,needs", [("send_payment", True), ("sendPayment", True), ("wire-transfer", True),
+                                         ("purge_records", True), ("DROP_TABLE", True), ("sudo_command", True),
+                                         ("rotate_api_token", True), ("delete_db", True),
+                                         ("read_file", False), ("write_file", False), ("list_directory", False)])
+def test_approval_follows_capability_not_exact_names(tool, needs):
+    """AW-02: approval comes from what a tool's name says it does, in any naming style."""
+    from agentwall.hitl.manager import HITLManager
+    assert HITLManager().check_hitl_required({"tool_name": tool, "arguments": {}})["requires_hitl"] is needs
 
 
 def test_injection_lazy_initialization():

@@ -1,18 +1,22 @@
 """
-Shadow Mode - observe-only operation.
+Shadow mode - observe-only operation for the experimental detectors.
 
-In shadow mode, AgentWall evaluates every call through all 5 layers
-but NEVER blocks - it only logs what WOULD have been blocked.
-
-Use this during rollout to:
-  1. Collect baseline data without disrupting agents
-  2. Tune detection thresholds
-  3. Identify false positives before going live
-  4. Build the Isolation Forest on real traffic before enforcing anomaly detection
-
-Enable globally: set env AGENTWALL_SHADOW_MODE=1
+With AGENTWALL_SHADOW_MODE=1, a BLOCK that comes only from a detection layer still being tuned
+(the semantic injection classifier, RAG-poisoning detector, causal-chain patterns, anomaly
+scoring) is let through and logged as `would_block`. Every other block is enforced: Layer 1
+policy, RBAC, rate limits, honeytoken lockdown, trust-graph delegation, human approval and
+the intent guard. Shadow mode is for tuning detectors, never for switching off authorization.
 """
 import os
+
+# Detail keys of the layers whose blocks shadow mode may suppress. A BLOCK carrying any other
+# key (policy, rbac, rate, honeytoken, lockdown, trust_graph, hitl, ...) is always enforced.
+SHADOWABLE = {"injection", "rag", "causal", "anomaly"}
+
+
+def shadowable(result: dict) -> bool:
+    details = result.get("details") or {}
+    return bool(details) and set(details) <= SHADOWABLE
 
 
 class ShadowMode:
@@ -21,19 +25,10 @@ class ShadowMode:
         self.enabled = os.getenv("AGENTWALL_SHADOW_MODE", "0") == "1"
 
     async def observe(self, payload: dict) -> dict:
-        """Run full evaluation but override any BLOCK to SHADOW_BLOCK."""
-        result = await self.proxy.evaluate(payload)
-        result = dict(result)
-        if not self.enabled:
-            result["shadow_mode"] = False
-            return result
-        original_verdict = result["verdict"]
-
-        if original_verdict == "BLOCK":
-            result["verdict"]       = "PERMIT"
-            result["shadow_block"]  = True
-            result["shadow_reason"] = result["reason"]
-            result["reason"]        = "Shadow mode: would have been BLOCKED"
-
-        result["shadow_mode"] = True
+        result = dict(await self.proxy.evaluate(payload))
+        result["shadow_mode"] = self.enabled
+        result["enforced_verdict"] = result["verdict"]
+        if self.enabled and result["verdict"] == "BLOCK" and shadowable(result):
+            result.update(verdict="PERMIT", enforced_verdict="PERMIT", would_block=True, shadow_block=True,
+                          shadow_reason=result["reason"], reason="Shadow mode: a detector would have blocked this")
         return result
