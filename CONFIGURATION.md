@@ -95,6 +95,18 @@ python -m agentwall.layer3.classifier --download   # ~740 MB into $AGENTWALL_MOD
 | `AGENTWALL_LLM_SECOND_OPINION` | `1` | `0` skips the LLM and uses classifier + heuristics only (about 25 ms instead of 1-4 s) |
 
 
+## Operations
+
+- **Rate limits across replicas**: with `REDIS_URL` set, per-agent call counts (per second and per
+  minute) are shared through Redis, so spreading calls over replicas or restarting one does not
+  raise an agent's limit. Without Redis, each process keeps its own token buckets (single replica
+  or development only).
+- **Health and readiness**: `/health` only says the process is up (liveness). `/ready` returns 503
+  unless the audit database answers, the audit writer is running and not backed up, and the
+  intent policy is loaded (or explicitly off). The Kubernetes readiness probe uses `/ready`.
+- **Session events**: `GET /api/sessions/{id}?limit=500&after=<ts>` returns at most `limit`
+  (1-1000) events in time order; pass the last event's `ts` as `after` for the next page.
+
 ## Audit storage
 
 - **DuckDB** (default): `AGENTWALL_DB` (default `agentwall_v2.duckdb`). Single process only.

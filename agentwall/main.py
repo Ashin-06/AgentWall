@@ -132,7 +132,37 @@ async def root():
 
 @app.get("/health")
 async def health():
+    """Liveness: the process is up. Use /ready for routing traffic."""
     return {"status": "ok"}
+
+
+@app.get("/ready")
+async def ready():
+    """Readiness: AgentWall can enforce and audit. 503 if the audit database is unreachable, the
+    audit writer is not running or backed up, or the intent policy is not loaded."""
+    from agentwall.audit.schema import _conn, _close_conn
+    from agentwall.audit.write_queue import DBWriteQueue
+    checks = {}
+    try:
+        con = _conn()
+        try:
+            con.execute("SELECT 1").fetchone()
+        finally:
+            _close_conn(con)
+        checks["database"] = "ok"
+    except Exception as e:
+        checks["database"] = f"error: {type(e).__name__}"
+    q = DBWriteQueue.get()
+    task = getattr(q, "_task", None)
+    if task is None or task.done():
+        checks["audit_writer"] = "not running"
+    elif q.queue_size() > 5000:
+        checks["audit_writer"] = f"backed up ({q.queue_size()} pending)"
+    else:
+        checks["audit_writer"] = "ok"
+    checks["intent_policy"] = "off" if INTENT_POLICY.get("off") else ("ok" if INTENT_POLICY.get("tools") else "missing")
+    ok = all(v in ("ok", "off") for v in checks.values())
+    return JSONResponse(status_code=200 if ok else 503, content={"ready": ok, "checks": checks})
 
 active_connections = set()
 
@@ -251,9 +281,13 @@ async def list_sessions(limit: int = Query(1000, ge=1, le=1000), auth=Depends(re
     return get_sessions(limit=limit)
 
 @app.get("/api/sessions/{session_id}")
-async def get_session_events(session_id: str, auth=Depends(require_auth)):
+async def get_session_events(session_id: str, limit: int = Query(500, ge=1, le=1000),
+                             after: float = Query(None, description="return events after this ts (cursor)"),
+                             auth=Depends(require_auth)):
+    """Events of a session in time order, at most `limit` per page. For the next page pass the
+    last event's `ts` as `after`."""
     from agentwall.audit.schema import get_session_events
-    return get_session_events(session_id)
+    return get_session_events(session_id, limit=limit, after=after)
 
 @app.get("/api/violations")
 async def list_violations(limit: int = Query(1000, ge=1, le=1000), auth=Depends(require_auth)):

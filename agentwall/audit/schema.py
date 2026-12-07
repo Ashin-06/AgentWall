@@ -201,22 +201,24 @@ def get_sessions(limit: int = 1000) -> list[dict]:
     return [dict(zip(cols, r)) for r in rows]
 
 
-def get_session_events(session_id: str) -> list[dict]:
+def get_session_events(session_id: str, limit: int = 500, after: float = None) -> list[dict]:
     con = _conn()
     placeholder = _get_placeholder(con)
     sql = f"""
         SELECT event_id, call_id, tool_name, arguments, verdict,
                reason, details, mitre_id, latency_ms, shadow_block, ts
         FROM audit_events
-        WHERE session_id = {placeholder}
+        WHERE session_id = {placeholder} AND ts > {placeholder}
         ORDER BY ts ASC
+        LIMIT {placeholder}
     """
+    params = [session_id, float(after) if after is not None else -1.0, max(1, min(int(limit), 1000))]
     if hasattr(con, "autocommit"): # Postgres
         with con.cursor() as cur:
-            cur.execute(sql, [session_id])  # vibeaudit: ignore[BE001] only the driver placeholder is interpolated; values are bound
+            cur.execute(sql, params)  # vibeaudit: ignore[BE001] only the driver placeholder is interpolated; values are bound
             rows = cur.fetchall()
     else: # DuckDB
-        rows = con.execute(sql, [session_id]).fetchall()  # vibeaudit: ignore[BE001] only the driver placeholder is interpolated; values are bound
+        rows = con.execute(sql, params).fetchall()  # vibeaudit: ignore[BE001] only the driver placeholder is interpolated; values are bound
     _close_conn(con)
     cols = ["event_id","call_id","tool_name","arguments","verdict",
             "reason","details","mitre_id","latency_ms","shadow_block","ts"]

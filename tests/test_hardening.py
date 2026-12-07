@@ -65,3 +65,71 @@ def _wait_for(cond, timeout=2.0):
             return
         time.sleep(0.02)
     raise AssertionError("condition not met")
+
+
+class _FakeRedis:
+    """Two RateLimiter instances sharing this object behave like two replicas sharing Redis."""
+    def __init__(self):
+        self.data = {}
+
+    def pipeline(self):
+        outer, ops = self, []
+
+        class P:
+            def incr(self, k):
+                ops.append(("incr", k))
+
+            def expire(self, k, s):
+                ops.append(("expire", k))
+
+            def execute(self):
+                out = []
+                for op, k in ops:
+                    if op == "incr":
+                        outer.data[k] = outer.data.get(k, 0) + 1
+                        out.append(outer.data[k])
+                    else:
+                        out.append(True)
+                return out
+        return P()
+
+
+def test_rate_limit_is_shared_across_replicas():
+    """AW-06: an agent cannot double its budget by alternating between two instances."""
+    from agentwall.layer1.rate_limiter import RateLimiter, SharedCounter
+    shared = SharedCounter(_FakeRedis())
+    a = RateLimiter({"calls_per_second": 10, "calls_per_minute": 1000}, shared=shared)
+    b = RateLimiter({"calls_per_second": 10, "calls_per_minute": 1000}, shared=shared)
+    results = [(a if i % 2 else b).check({"agent_id": "x"})["blocked"] for i in range(20)]
+    assert results.count(False) <= 11  # one window boundary at most; two local buckets would allow 20
+
+
+def test_ready_reports_components(client):
+    """AW-09: /ready checks the database, the audit writer and the intent policy."""
+    r = client.get("/ready")
+    body = r.json()
+    assert r.status_code == 200 and body["ready"]
+    assert set(body["checks"]) == {"database", "audit_writer", "intent_policy"}
+
+
+def test_ready_fails_when_audit_writer_stops(client):
+    from agentwall.audit.write_queue import DBWriteQueue
+    q = DBWriteQueue.get()
+    task, q._task = q._task, None
+    try:
+        r = client.get("/ready")
+        assert r.status_code == 503 and r.json()["checks"]["audit_writer"] == "not running"
+    finally:
+        q._task = task
+
+
+def test_session_events_are_paginated(client):
+    """AW-10: bounded pages with an `after` cursor."""
+    for i in range(5):
+        client.post("/intercept", json={"session_id": "page", "agent_id": "a", "call_id": f"c{i}",
+                                        "tool_name": "list_directory", "arguments": {"path": "."}})
+    first = client.get("/api/sessions/page?limit=2").json()
+    assert len(first) == 2
+    rest = client.get(f"/api/sessions/page?limit=10&after={first[-1]['ts']}").json()
+    assert len(rest) == 3 and rest[0]["ts"] > first[-1]["ts"]
+    assert client.get("/api/sessions/page?limit=5000").status_code == 422
