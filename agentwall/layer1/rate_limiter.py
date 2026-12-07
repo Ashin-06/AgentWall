@@ -57,9 +57,39 @@ class AgentState:
     cb_failures: int = 0
 
 
+class SharedCounter:
+    """Per-agent call counters shared by every replica through Redis (fixed one-second and
+    one-minute windows, INCR + EXPIRE in one transaction), so an agent cannot multiply its limit
+    by spreading calls across instances, and a restart does not reset it."""
+    def __init__(self, client, prefix="agentwall:rate:"):
+        self.r, self.prefix = client, prefix
+
+    def hit(self, agent_id: str, now: float) -> tuple:
+        sec, minute = int(now), int(now // 60)
+        k1 = f"{self.prefix}{agent_id}:s:{sec}"
+        k2 = f"{self.prefix}{agent_id}:m:{minute}"
+        pipe = self.r.pipeline()
+        pipe.incr(k1)
+        pipe.expire(k1, 2)
+        pipe.incr(k2)
+        pipe.expire(k2, 120)
+        per_sec, _, per_min, _ = pipe.execute()
+        return int(per_sec), int(per_min)
+
+
+def shared_counter_from_env():
+    import os
+    url = os.getenv("REDIS_URL")
+    if not url:
+        return None
+    import redis
+    return SharedCounter(redis.from_url(url))
+
+
 class RateLimiter:
-    def __init__(self, limits: dict = None):
+    def __init__(self, limits: dict = None, shared: "SharedCounter" = None):
         self.limits = {**DEFAULT_LIMITS, **(limits or {})}
+        self.shared = shared  # None: in-process token buckets (single replica, development)
         self._states: dict[str, AgentState] = defaultdict(lambda: AgentState(
             sec_bucket=TokenBucket(self.limits["calls_per_second"], self.limits["calls_per_second"]),
             min_bucket=TokenBucket(self.limits["calls_per_minute"], self.limits["calls_per_minute"]/60),
@@ -86,6 +116,14 @@ class RateLimiter:
                 state.cb_state = CBState.HALF_OPEN
             else:
                 return {"blocked": True, "reason": "Circuit breaker OPEN - agent rate limit exceeded"}
+
+        if self.shared is not None:
+            per_sec, per_min = self.shared.hit(agent_id, now)
+            if per_sec > self.limits["calls_per_second"]:
+                return {"blocked": True, "reason": f"Rate limit: Exceeded {self.limits['calls_per_second']} calls/sec (all replicas)"}
+            if per_min > self.limits["calls_per_minute"]:
+                return {"blocked": True, "reason": f"Rate limit: Exceeded {self.limits['calls_per_minute']} calls/min (all replicas)"}
+            return {"blocked": False}
 
         # Check per-second bucket
         if not state.sec_bucket.consume():

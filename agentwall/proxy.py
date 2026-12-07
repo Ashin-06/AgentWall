@@ -60,7 +60,8 @@ class AgentWallProxy:
     def rate(self):
         if self._rate is None:
             from agentwall.layer1.rate_limiter import RateLimiter
-            self._rate = RateLimiter()
+            from agentwall.layer1.rate_limiter import shared_counter_from_env
+            self._rate = RateLimiter(shared=shared_counter_from_env())
         return self._rate
 
     @property
