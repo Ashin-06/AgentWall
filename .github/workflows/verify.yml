@@ -218,7 +218,7 @@ jobs:
         docker run -d --name aw -p 8000:8000 --user 10001:10001 --read-only --tmpfs /tmp \
           --cap-drop ALL --security-opt no-new-privileges -v agentwall-data:/data \
           -e AGENTWALL_ENV=production -e AGENTWALL_DB=/data/agentwall.duckdb \
-          -e AGENTWALL_MODEL_DIR=/data/models -e AGENTWALL_SPILLOVER_LOG=/data/audit_spillover.log \
+          -e AGENTWALL_MODEL_DIR=/data/models \
           -e PYTHONDONTWRITEBYTECODE=1 \
           -e AGENTWALL_ADMIN_PASSWORD=ci-admin-password-0123 \
           -e AGENTWALL_JWT_SECRET=ci-jwt-secret-0123456789abcdef0123456789 \

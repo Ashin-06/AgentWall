@@ -58,3 +58,25 @@ def test_only_admin_can_decide(hitl_client, monkeypatch):
     assert c.get("/api/hitl/pending").status_code == 401
     assert c.post(f"/api/hitl/{token}/approve", headers=agent).status_code == 403
     assert c.post(f"/api/hitl/{token}/approve", headers=_admin_headers(c)).status_code == 200
+
+
+def test_concurrent_decisions_have_one_winner():
+    """AW-07: two admins deciding at once cannot overwrite each other; the record keeps who decided."""
+    import threading
+    from agentwall.hitl.manager import HITLManager
+    m = HITLManager()
+    token = m.request({"session_id": "s", "agent_id": "a", "tool_name": "send_payment", "arguments": {"to": 1}}, "r")
+    results, start = [], threading.Barrier(8)
+
+    def decide(i):
+        start.wait()
+        results.append(m.decide(token, i % 2 == 0, approver=f"admin{i}"))
+    threads = [threading.Thread(target=decide, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    entry = m._get(token)
+    assert results.count(True) == 1 and entry["status"] in ("APPROVED", "DENIED")
+    assert entry["decided_by"].startswith("admin") and entry["decided_at"]
+    assert not m.decide(token, True, approver="late")

@@ -100,6 +100,15 @@ python -m agentwall.layer3.classifier --download   # ~740 MB into $AGENTWALL_MOD
   more than one replica. CI runs the service against a real PostgreSQL 16 server (`postgres` job,
   `tests/test_postgres.py`): startup, writes, the dashboard API, and chain verification. Writers
   take a transaction-scoped advisory lock, so several replicas append to one chain.
+- **Key rotation**: each row records the `AGENTWALL_KEY_ID` it was signed with. To rotate, move the
+  current key into `AGENTWALL_HMAC_KEYS` as `old_id:old_key` (comma-separated for several), then
+  set a new `AGENTWALL_HMAC_KEY` and `AGENTWALL_KEY_ID`. New rows use the new key; the verifier
+  checks every row with the key its `key_id` names. Rows are never rewritten.
+- **Write failures**: if an audit write fails, the call fails with it; nothing is permitted without
+  its audit record. (There is no local spillover file.)
 - **Chain anchor** (optional): `AGENTWALL_AUDIT_ANCHOR=/path/heads.jsonl` appends each new chain head
   to that file. Ship it to storage the host cannot modify, then run
   `python -m agentwall.audit.chain <db> --anchor heads.jsonl` (DuckDB) or `GET /api/audit/verify`.
+  The database is the outbox: at startup AgentWall exports the heads of any events committed but
+  never anchored (a crash between commit and export), and the verifier reports how many committed
+  events are still unanchored. A local file is only as strong as where you copy it to.
