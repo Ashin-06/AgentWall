@@ -70,15 +70,14 @@ def _conn():
         return PGConnection(db_url)
     
     # Priority 2: Shared singleton connection from DBWriteQueue (Issue fix for Windows locking)
-    print("[Schema] Accessing shared connection...")
     try:
         from agentwall.audit.write_queue import DBWriteQueue
         shared_con = DBWriteQueue.get()._con
         if shared_con:
-            print("[Schema] Shared connection obtained.")
-            return shared_con
+            # A cursor of its own: the audit writer uses shared_con in another thread, and two threads
+            # on one DuckDB connection get each other's result rows.
+            return shared_con.cursor()
     except (ImportError, AttributeError):
-        print("[Schema] Shared connection not available.")
         pass
 
     # Priority 3: AGENTWALL_DB
@@ -101,16 +100,7 @@ def _get_placeholder(con):
 
 
 def _close_conn(con):
-    if not con: return
-    try:
-        from agentwall.audit.write_queue import DBWriteQueue
-        shared = DBWriteQueue.get()._con
-        if con is shared:
-            return # Skip closing shared connection
-    except Exception:
-        pass
-    
-    if hasattr(con, "close"):
+    if con:
         con.close()
 
 
@@ -353,10 +343,12 @@ def save_causal_graph(session_id: str, graph_json: str):
     con = _conn()
     con.execute("INSERT INTO causal_graph VALUES (?, ?) ON CONFLICT (session_id) DO UPDATE SET graph_json = excluded.graph_json", (session_id, graph_json))
     con.commit()
+    _close_conn(con)
 
 def load_all_causal_graphs():
     con = _conn()
     rows = con.execute("SELECT session_id, graph_json FROM causal_graph").fetchall()
+    _close_conn(con)
     return {r[0]: r[1] for r in rows}
 
 
@@ -386,6 +378,7 @@ def get_global_stats() -> dict:
             GROUP BY 1
         """
         policies = dict(con.execute(p_sql).fetchall())
+        _close_conn(con)
         
         print(f"[Schema] Stats fetched: {len(verdicts)} verdicts, {len(mitre)} mitre, {len(tools)} tools, {len(policies)} policies")
         return {
