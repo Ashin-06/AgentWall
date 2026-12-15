@@ -1,61 +1,41 @@
 """
-CrewAI adapter - patches BaseTool.run() at the class level.
+CrewAI: check every tool call an agent makes, through CrewAI's own tool-call hooks (crewai 1.x).
 
-Usage:
-  from adapters.crewai_adapter import patch_crewai
-  patch_crewai(session_id="s1", agent_id="my-crew")
-  # Then use CrewAI as normal - all tool calls are intercepted
+  from adapters.crewai_adapter import guard_crewai
+  guard_crewai(agent_id="my-crew")   # before crew.kickoff()
 
-Or per-agent:
-  from adapters.crewai_adapter import AgentWallCrewMixin
-  class MyAgent(AgentWallCrewMixin, Agent): ...
+A blocked call does not run and the agent is told so; text output is cleaned of injection patterns.
 """
 import uuid
-import os
-import httpx
-from adapters.transport import post
 
-# Configuration
-AGENTWALL = os.getenv("AGENTWALL_URL", "http://localhost:8000")
+from adapters.transport import check, clean
 
 
-def patch_crewai(session_id: str = None, agent_id: str = "crewai-agent"):
-    """Monkey-patch CrewAI BaseTool to intercept all tool calls."""
-    try:
-        from crewai_tools import BaseTool
-    except ImportError:
-        print("[AgentWall] crewai_tools not installed - skipping patch")
-        return
-
+def guard_crewai(session_id: str = None, agent_id: str = "crewai-agent") -> str:
+    """Register the hooks for this process; returns the session id."""
+    # An ImportError must reach the caller: skipping it would leave every tool call unchecked.
+    from crewai.hooks import register_after_tool_call_hook, register_before_tool_call_hook  # vibeaudit: ignore[QA007] optional integration
     sid = session_id or str(uuid.uuid4())
-    original_run = BaseTool.run
 
-    def guarded_run(self, *args, **kwargs):
-        payload = {
-            "action":       self.name,
-            "action_input": args[0] if args else kwargs,
-            "session_id":   sid,
-            "agent_id":     agent_id,
-        }
+    def before(ctx):
         try:
-            r      = post(f"{AGENTWALL}/intercept", json=payload, timeout=5.0)
-            result = r.json()
-            if result["verdict"] == "BLOCK":
-                raise PermissionError(f"AgentWall blocked {self.name}: {result['reason']}")
-        except httpx.RequestError:
-            pass  # fail open - firewall unreachable
+            check(ctx.tool_name, ctx.tool_input, sid, agent_id)
+        except Exception as e:  # CrewAI ignores hook errors and runs the tool; only False blocks it
+            print(f"[AgentWall] {ctx.tool_name} not run: {e}")
+            return False
+        return None
 
-        output = original_run(self, *args, **kwargs)
-
-        # Sanitise output
+    def after(ctx):
+        if not isinstance(ctx.tool_result, str):
+            return None
         try:
-            r2 = post(f"{AGENTWALL}/intercept/output", json={
-                "tool_name": self.name, "output": str(output),
-                "session_id": sid, "agent_id": agent_id,
-            }, timeout=5.0)
-            return r2.json().get("output", output)
-        except:
-            return output
+            return clean(ctx.tool_result, ctx.tool_name, sid, agent_id)
+        except Exception as e:
+            return f"[AgentWall] output withheld, it could not be checked: {e}"
 
-    BaseTool.run = guarded_run
-    print(f"[AgentWall] CrewAI BaseTool patched (session={sid})")
+    register_before_tool_call_hook(before)
+    register_after_tool_call_hook(after)
+    return sid
+
+
+patch_crewai = guard_crewai  # the old name

@@ -1,66 +1,45 @@
 """
-Drop-in GuardedOpenAI for OpenAI SDK.
-Intercepts tool calls AND sanitises outputs bidirectionally.
+OpenAI SDK client that checks every tool call the model returns before you run it.
 
-Usage:
   from adapters.openai_adapter import GuardedOpenAI
-  client = GuardedOpenAI()
-  response = client.chat_completions_create(model="gpt-4o", messages=[...], tools=[...])
+  client = GuardedOpenAI(agent_id="my-agent")
+  response = client.chat_completions_create(model=..., messages=[...], tools=[...])  # PermissionError on a block
+  text = client.sanitise_output("read_email", raw)                                   # before returning it to the model
 """
-import uuid
 import json
-import os
-from adapters.transport import post
+import uuid
+
 from openai import OpenAI
 
-# Configuration
-AGENTWALL = os.getenv("AGENTWALL_URL", "http://localhost:8000")
+from adapters.transport import check, clean
 
 
 class GuardedOpenAI:
-    def __init__(self, agent_id: str = "openai-agent"):
-        self._client     = OpenAI()
+    def __init__(self, agent_id: str = "openai-agent", client=None, session_id: str = None):
+        self._client     = client or OpenAI()
         self._agent_id   = agent_id
-        self._session_id = str(uuid.uuid4())
+        self._session_id = session_id or str(uuid.uuid4())
 
     def chat_completions_create(self, **kwargs):
+        if kwargs.get("stream"):
+            raise ValueError("stream=True would hand over tool calls before they are checked")
         response = self._client.chat.completions.create(**kwargs)
-        choice   = response.choices[0]
-        msg      = choice.message
-
-        if msg.tool_calls:
-            for tc in msg.tool_calls:
-                verdict = self._intercept(tc)
-                if verdict["verdict"] == "BLOCK":
-                    raise PermissionError(
-                        f" AgentWall BLOCKED tool '{tc.function.name}': "
-                        f"{verdict['reason']} [{verdict.get('mitre_id','')}]"
-                    )
-                if verdict["verdict"] == "AUDIT":
-                    print(f"[AgentWall ] {tc.function.name}: {verdict['reason']}")
-
+        for choice in response.choices:
+            msg = choice.message
+            calls = list(msg.tool_calls or []) + [c for c in [getattr(msg, "function_call", None)] if c]
+            for call in calls:
+                fn = getattr(call, "function", None) or getattr(call, "custom", None) or call
+                if isinstance(fn, dict):  # SDKs older than custom tools leave the field as a plain dict
+                    name, raw = fn.get("name"), fn.get("arguments", fn.get("input"))
+                else:
+                    name, raw = fn.name, getattr(fn, "arguments", None) or getattr(fn, "input", None)
+                try:
+                    args = json.loads(raw or "{}")
+                except ValueError:
+                    args = {"raw": raw}
+                check(name, args, self._session_id, self._agent_id)
         return response
 
     def sanitise_output(self, tool_name: str, output: str) -> str:
-        r = post(f"{AGENTWALL}/intercept/output", json={
-            "tool_name":  tool_name,
-            "output":     output,
-            "session_id": self._session_id,
-            "agent_id":   self._agent_id,
-        }, timeout=5.0)
-        data = r.json()
-        if data.get("sanitised"):
-            print(f"[AgentWall ] Sanitised {len(data['removals'])} patterns from {tool_name} output")
-        return data["output"]
-
-    def _intercept(self, tc) -> dict:
-        try:    args = json.loads(tc.function.arguments)
-        except: args = {"raw": tc.function.arguments}
-        r = post(f"{AGENTWALL}/intercept", json={
-            "type":       "function",
-            "id":         tc.id,
-            "function":   {"name": tc.function.name, "arguments": args},
-            "session_id": self._session_id,
-            "agent_id":   self._agent_id,
-        }, timeout=5.0)
-        return r.json()
+        """Call this after executing a tool, before returning the result to the model."""
+        return clean(output, tool_name, self._session_id, self._agent_id)
