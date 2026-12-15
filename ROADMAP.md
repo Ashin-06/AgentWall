@@ -1,25 +1,25 @@
-# AgentWall Roadmap
+# Roadmap
 
-This document outlines the planned future trajectory of the AgentWall project, transitioning from a robust single-node telemetry tool to an enterprise-grade, distributed AI security firewall.
+What is missing today, most useful first. Done work is in [CHANGELOG.md](CHANGELOG.md); Redis state,
+PostgreSQL storage, the evaluation suite and anomaly detection, once listed here, are built.
 
-## Phase 1: High Availability & Enterprise Scaling 
-The current architecture uses DuckDB for localized, high-performance analytical telemetry and an in-memory fallback for Human-in-the-Loop (HITL) approval caching. The next phase will introduce distributed state management:
+## Gateway coverage
+- **OpenAI Responses API** (`/v1/responses`): returns 404. Agents must use Chat Completions.
+- **MCP proxy**: AgentWall sees an MCP call only when the model asks for it or an adapter reports it.
+  It does not sit between the agent and the MCP server, so results and tool lists are checked when
+  they reach the model, not before.
+- **Word-by-word streaming**: a streamed answer is checked whole and then sent at once. Text could be
+  passed on early while tool calls are held back.
+- **More providers**: only OpenAI's address can be changed (`AGENTWALL_UPSTREAM_URL`).
 
-- **Redis Integration**: Fully transition the HITL token management to Redis (`redis==5.0.4`) to support multi-pod deployments and horizontal scaling of the proxy layer.
-- **PostgreSQL Persistence**: Migrate the primary transactional data store from DuckDB to PostgreSQL (`psycopg2-binary==2.9.9`), utilizing the existing async queue architecture to prevent database locking under enterprise loads.
-- **Gunicorn Workloads**: Official documentation and Helm charts supporting `gunicorn` deployments with `uvicorn` workers.
+## Detection
+- Recall of the injection layer on real attacks is about 50% ([docs/EVALUATION.md](docs/EVALUATION.md)).
+- Metadata addresses written as a number (`http://2852039166/`) are audited, not blocked.
+- The campaign detector's score is constant, so the system-wide lockdown tied to it never starts.
+- Process attribution has only been measured in simulation ([ATTRIBUTION.md](ATTRIBUTION.md)).
 
-## Phase 2: Evaluation Framework (`evals/`) 
-To prove the efficacy of the Natural Attribution engine and the Policy Enforcement layer, a dedicated evaluation suite is planned:
-
-- **Automated Agent Benchmarking**: Scripts that spawn isolated Docker containers running various AI agents (Aider, OpenDevin, Cursor) to deliberately attempt policy violations (e.g., prompt injections, unauthorized file exfiltration).
-- **Red Team Payloads**: An open-source collection of adversarial payloads designed specifically to test the boundaries of LLM tool-use restrictions.
-
-## Phase 3: Advanced Heuristics & Anomaly Detection 
-While the current system uses rule-based policies and heuristic process matching, the future roadmap includes statistical anomaly detection:
-
-- **Scikit-Learn Integration**: Activate the `scikit-learn` integration to establish moving baselines of "normal" agent behavior (e.g., standard tool usage frequencies, typical execution latency, expected geographic targets).
-- **Deviation Alerts**: Trigger automated `AUDIT` flags when an agent deviates significantly from its historical behavioral baseline, even if no explicit rule is violated.
-
-## Contributing
-We welcome contributions to help accelerate this roadmap. Please check the open issues for specific tasks related to Redis, PostgreSQL, and the Evals framework.
+## Operation
+- The dashboard has no page for approvals; admins use `GET /api/hitl/pending` and the approve and deny calls.
+- `policy.yaml` is read at startup; a change needs a restart.
+- The dashboard keeps its token in `localStorage`; an httpOnly cookie needs CSRF protection first.
+- Kubernetes manifests for several replicas (PostgreSQL and Redis) are not included.

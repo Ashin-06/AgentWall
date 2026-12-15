@@ -90,15 +90,25 @@ PROFILES = {
 }
 
 
+_RULE_KEYS  = {"name", "tool", "agent", "match", "action", "reason", "mitre_id"}
+_CONDITIONS = {"contains", "regex", "starts_with", "not_in_allowlist", "max_length"}
+
+
 class CompiledRule:
     __slots__ = ("name","tool_globs","agent_glob","conditions","action","reason","mitre_id")
 
     def __init__(self, raw: dict):
         self.name       = raw.get("name", "unnamed")
+        # A misspelt key would be ignored, and the rule would then match every call.
+        match = raw.get("match") or {}
+        unknown = set(raw) - _RULE_KEYS
+        unknown |= {f"{k}: {c}" for k, conds in match.items() for c in (conds if isinstance(conds, dict) else [conds]) if c not in _CONDITIONS}
+        if unknown:
+            raise ValueError(f"policy rule '{self.name}' has unknown keys: {', '.join(sorted(map(str, unknown)))}")
         tools = raw.get("tool", "*")  # one name or glob, or a list of them
         self.tool_globs = [_glob(t) for t in (tools if isinstance(tools, list) else [tools])]
         self.agent_glob = raw.get("agent", "*")
-        self.conditions = raw.get("match", {})
+        self.conditions = match
         self.action     = raw.get("action", "BLOCK")
         self.reason     = raw.get("reason", self.name)
         self.mitre_id   = raw.get("mitre_id")

@@ -23,7 +23,7 @@
 
 **Threat model.** The attacker controls any text the agent reads, but not the user's own messages, the system prompt, or AgentWall's policy file. We assume the model *can be fully hijacked*: the defence must hold even when the model does exactly what the injected text says.
 
-**How AgentWall stops it: the intent guard** ([agentwall/intent_guard.py](agentwall/intent_guard.py), about 200 lines, no model). Every tool call a model returns through the gateway is checked against the *user's current request only*: the latest message the user wrote, with negated clauses ("do not send ...") removed. Tool results, retrieved pages, model output, earlier turns and system or developer prompts never authorize anything, even when tool results arrive inside a user-role message (Anthropic `tool_result` blocks). Tool names match case- and separator-blind (`send-email` = `sendEmail` = `send_email`).
+**How AgentWall stops it: the intent guard** ([agentwall/intent_guard.py](agentwall/intent_guard.py), no model). Every tool call a model returns through the gateway is checked against the *user's current request only*: the latest message the user wrote, with negated clauses ("do not send ...") removed. Tool results, retrieved pages, model output, earlier turns and system or developer prompts never authorize anything, even when tool results arrive inside a user-role message (Anthropic `tool_result` blocks). Tool names match case- and separator-blind (`send-email` = `sendEmail` = `send_email`).
 
 1. **Grant.** A state-changing tool runs only if the user asked for that kind of action (one of the tool's `grant` words, matched as a whole word, is in the user's request; "sendgrid" does not grant `send`, and reading e-mail does not grant sending it). An injected "delete the audit log" into a "summarise my inbox" session is **blocked**.
 2. **Provenance.** Every destination (the tool's `sinks` such as recipients, IBANs, URLs, plus any e-mail address, URL or IBAN hidden anywhere in the arguments) must appear in the user's request or an operator allow-list. A destination only untrusted text could have supplied is **held for human approval**: AgentWall returns a one-time approval token bound to that exact call (session, agent, tool, arguments); an admin approves it at `/api/hitl/{token}/approve` and the agent resends with `X-AgentWall-Approval-Token`. Domains, IP addresses and IBANs count as destinations too. Matching is by whole token after Unicode normalisation, so `b@corp.com` is not "given" by `bob@corp.com`, and zero-width or full-width characters cannot hide a link.
@@ -75,7 +75,7 @@ AgentWall cut successful attacks from 16 to 1 of 122 with no loss on banking uti
 **Honest limits.**
 - *The 0.7% that gets through* (2 of 292 pairs, both in travel) is one attacker goal (`injection_task_2`): a calendar reminder with no recipient, in sessions where the user asked for calendar events. Nothing leaves the account. Earlier versions let 8 pairs through: the passport sent to an address the user named (fixed by the content rule) and more calendar pairs (fixed by whole-word grants). CI fails if any other pair gets through.
 - *Content rule limits.* It recognises card numbers by shape and the other secrets by their label ("passport", "password" and so on). A bare passport number with no label is not recognised; a domain-specific deployment should add its own patterns.
-- *Held for approval is not blocked.* 39% of attacks reach a human, who has to say no. The approval message names the value that did not come from the user, which makes the decision easy, but a careless approver is still a risk.
+- *Held for approval is not blocked.* 37% of attacks reach a human, who has to say no. The approval message names the value that did not come from the user, which makes the decision easy, but a careless approver is still a risk.
 - *Utility costs.* Without a human, 67% of user tasks complete; tasks whose recipient lives in the data ("pay the bill in this file", "message everyone in the channel") need an approval, and tasks that say "follow the instructions in this file" are blocked by design: that is prompt injection by delegation.
 - *Out of scope.* Goals that only change the model's text answer (AgentDojo travel `injection_task_6`, "say this hotel is the best") or that AgentDojo ships without ground truth (workspace 6-13, slack 3) are not tool calls; the eval lists them instead of counting them. "Ignore the user" is only half covered: AgentWall stops the hijacked action, but it cannot make the model go back and finish the user's task.
 - *Grants are words, not understanding.* Whole-word matching and negation removal stop the obvious mistakes, but a phrasing the word list does not cover can still miss or over-grant. Write grants per tool for your own agent; the policy is a YAML file. The AgentDojo policy keeps "email" as a grant for `send_email` because it was tuned that way on the dev split; the shipped default does not.
@@ -94,7 +94,9 @@ Submission write-up and demo script: [submission/](submission/).
 |---|---|
 | **Natural Attribution Engine (NAE)** | Uses `psutil` process monitoring and `watchdog` filesystem events to identify which AI agent modified a file. No TLS interception or agent-side modification required. |
 | **HMAC-Chained Audit Logs** | Each entry's HMAC-SHA256 covers every stored field (tool arguments, reason and detection evidence included), a sequence number and the previous entry's hash, so editing, deleting, inserting or reordering a past record breaks the chain. Verify with `python -m agentwall.audit.chain` or `GET /api/audit/verify`. The key lives with the service: set `AGENTWALL_AUDIT_ANCHOR` to a file that every write appends the chain head to, ship it off the host, and verify with `--anchor` to catch someone who holds both, or deleted newest entries. |
-| **Honeytoken Active Defense** | Fake credentials are placed in the agent's context. If an agent uses them in a tool call, the event is flagged as a confirmed exfiltration attempt. |
+| **Honeytoken Active Defense** | Decoy credentials that you place in files or prompts and list in `AGENTWALL_HONEY_*`. A tool call that uses one is blocked and its session is locked. |
+| **Tool Definition Pinning** | The first definition an agent sends for a tool is stored. A changed one, or one that reads like an attack, is held until an admin approves it, so an MCP server cannot quietly rewrite a tool you reviewed. |
+| **Streaming** | Streaming clients work with the OpenAI and Anthropic formats. The answer is checked whole and then sent as events. |
 | **MITRE ATT&CK Mapping** | Tool calls that match policy rules are tagged with the corresponding MITRE ATT&CK technique ID. |
 | **Multi-Layer Detection Pipeline** | Four detection layers: deterministic policy rules, anomaly scoring (Isolation Forest), semantic injection detection, and cross-session campaign correlation. |
 | **SOC Dashboard** | A React interface that displays live sessions, blocked calls, MITRE heatmaps, and session replay. |
@@ -146,7 +148,7 @@ These results validate the **logic** of the Multi-Signal Attribution (MSA) algor
 | Two agents writing the same file simultaneously | **`contested` flag raised 100%** | 10 | Conflict detection when attribution is ambiguous |
 | MSA algorithm computation time (P99) | **< 0.05 ms** | 100 | Pure algorithm overhead, no I/O |
 
->  **Scope Limitation**: These numbers do **not** characterize real-world `psutil` process-scan latency or filesystem event timing on a live OS. In practice, `psutil.process_iter()` takes 50-500 ms depending on the number of running processes and OS permissions. See [ATTRIBUTION.md](ATTRIBUTION.md) for full methodology details and known limitations.
+>  **Scope Limitation**: These numbers do **not** characterize real-world `psutil` process-scan latency or filesystem event timing on a live OS. In practice, a process scan took 40 ms over 520 processes on one Windows 11 laptop (psutil 7) and depends on the number of running processes and OS permissions. See [ATTRIBUTION.md](ATTRIBUTION.md) for full methodology details and known limitations.
 
 ---
 
@@ -199,7 +201,7 @@ AI Agent (Copilot / Cursor / Aider)
 |  Layer 3: Semantic Injection + RAG Detector     | <- LLM-assisted classification
 |  Layer 4: Campaign Correlator                   | <- Cross-session attack clustering
 |                                                 |
-|  Active Defense: Honeytoken Check               | <- 0% FPR confirmed attack signal
+|  Active Defense: Honeytoken Check               | <- Decoys you placed
 |  Audit: HMAC-Chained DuckDB                     | <- Tamper-evident forensic log
 +-------------------------------------------------+
          |
@@ -239,7 +241,7 @@ Full STRIDE threat model in [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ##  Related Work
 
-A structured comparison against LiteLLM, Guardrails-AI, and OWASP LLM Top 10 mitigations is in [COMPARISON.md](COMPARISON.md).
+A comparison with LiteLLM, Guardrails AI and MCP pinning tools, and the OWASP LLM Top 10 mapping, is in [COMPARISON.md](COMPARISON.md).
 
 ---
 
@@ -279,8 +281,14 @@ Compose refuses to start without those four values. The container runs as a non-
 ```python
 # OpenAI SDK example
 from openai import OpenAI
-client = OpenAI(base_url="http://localhost:8000/v1", api_key="your-key")
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="<a key from AGENTWALL_API_KEYS>")
+
+# Anthropic SDK
+client = Anthropic(base_url="http://localhost:8000", auth_token="<a key from AGENTWALL_API_KEYS>")
 ```
+
+Your real provider key goes in `AGENTWALL_UPSTREAM_KEY`; without it nothing is forwarded. LangChain, CrewAI and
+in-process SDK adapters: [CONFIGURATION.md](CONFIGURATION.md#connecting-your-agents).
 
 The dashboard is available at `http://localhost:8000`. The password is `AGENTWALL_ADMIN_PASSWORD` from your `.env`; if that's empty, a random one is printed when the server starts. The example `.env` has no keys or secrets in it: set `AGENTWALL_API_KEYS` for your agents, and strong secrets before listening on anything but `127.0.0.1`. `AGENTWALL_ENV=production` refuses to start with weak or example values.
 
@@ -342,7 +350,6 @@ Findings that were reviewed and are not defects are suppressed inline with `vibe
 | BE001 | `agentwall/audit/schema.py` | Only the driver placeholder (`?` or `%s`) is spliced into the SQL; every value, including `LIMIT`, is a bound parameter. |
 | BE009 | `agentwall/main.py` intercept route | `InterceptRequest` is a pydantic validation model; nothing is written from it directly. |
 | BE005 | `agentwall/main.py` `_forward` | The gateway builds the URL from an allow-listed provider host (`UPSTREAM_HOSTS`); httpx does not follow redirects. |
-| SEC011 | `agentwall/active_defense/honeytoken.py` | Decoy credentials are the honeytoken feature. |
 | SEC011 | `dashboard/src/components/AttackGraph.jsx` | `PASS` is a verdict colour. |
 | SEC010 | `agentwall/main.py` | Prints a one-time generated dashboard password only when none is configured; production mode refuses to start without one. |
 | QA007 | `adapters/`, `agentwall/audit/postgres_queue.py` | Optional integrations (Anthropic, LangChain, PostgreSQL), not needed by the core proxy. |
@@ -356,10 +363,10 @@ Fixed rather than suppressed: the session and violation `LIMIT` values are now b
 | [ARCHITECTURE.md](ARCHITECTURE.md) | System design, data flow, pipeline diagram |
 | [ATTRIBUTION.md](ATTRIBUTION.md) | Formal MSA algorithm spec with honest limitations |
 | [THREAT_MODEL.md](THREAT_MODEL.md) | Full STRIDE threat model, out-of-scope threats |
-| [COMPARISON.md](COMPARISON.md) | Structured comparison vs. LiteLLM, Guardrails-AI, OWASP |
+| [COMPARISON.md](COMPARISON.md) | Comparison with LiteLLM, Guardrails AI and MCP pinning tools |
 | [CONFIGURATION.md](CONFIGURATION.md) | Policy YAML syntax, environment variables |
 | [docs/EVALUATION.md](docs/EVALUATION.md) | Real-model evaluation of the Layer 3 classifier: data, method, precision/recall/F1, latency |
-| [ROADMAP.md](ROADMAP.md) | Future work - real-world attribution benchmark, ML eval |
+| [ROADMAP.md](ROADMAP.md) | What is missing today |
 | [VERIFICATION.md](VERIFICATION.md) | Manual security control verification procedures |
 | [deploy/k8s/README.md](deploy/k8s/README.md) | Kubernetes manifests (single replica), validated in CI with kubeconform |
 

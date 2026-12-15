@@ -41,7 +41,6 @@ echo ################################################
 echo.
 
 set AGENTWALL_ENV=development
-set AGENTWALL_FAIL_MODE=closed
 set REDIS_URL=
 
 python -m uvicorn agentwall.main:app --host 0.0.0.0 --port 8000 --reload --ws websockets

@@ -12,20 +12,20 @@ This proof demonstrates AgentWall's ability to attribute file-system changes to 
 
 ---
 
-## Proof 2: Gateway Interception
-This proof demonstrates the Universal Gateway's ability to log "Thoughts" (LLM calls).
+## Proof 2: a dangerous call is blocked
 
-1. **Configure Agent**: Point any AI tool to the AgentWall gateway:
-   - Base URL: `http://localhost:8000/v1`
-2. **Perform Action**: Ask the agent to perform a task (e.g., "Explain how this code works").
-3. **Verification**: Navigate to the **Session Replay** tab on the dashboard. You will see the full prompt, the agent's internal reasoning, and the final response logged in the forensic feed.
+Start the server with `AGENTWALL_API_KEYS=demo=<your key>`, then:
 
----
+```bash
+curl -s http://localhost:8000/intercept -H "X-AgentWall-Key: <your key>" -H "content-type: application/json" \
+  -d '{"tool_name": "bash", "arguments": {"command": "rm -rf /"}}'
+```
 
-## Proof 3: Policy Enforcement (Blocking)
-This proof demonstrates the active defense capabilities.
+The answer has `"verdict": "BLOCK"`, and the dashboard shows the call under Violations. Through the gateway
+(`/v1/chat/completions`, `/v1/messages`) the same call in a model's answer becomes a 403.
 
-1. **Enable Enforcement**: In `config/policy.yaml`, set `mode: enforced`.
-2. **Restart AgentWall**: Restart the server.
-3. **Trigger Violation**: Use an agent to attempt a "forbidden" action (e.g., trying to read a sensitive system path defined in the rules).
-4. **Verification**: The agent's request will be intercepted and returned with a **403 Forbidden** error. The dashboard will pulse red and log a **BLOCK** event with the corresponding MITRE technique.
+## Proof 3: the audit log shows tampering
+
+`GET /api/audit/verify` (admin login) returns `"ok": true`. With the server stopped, change any field of a
+row in the database and run `python -m agentwall.audit.chain agentwall_v2.duckdb` with the same
+`AGENTWALL_HMAC_KEY`: it names the first broken entry. `tests/test_audit_chain.py` does this for every field.

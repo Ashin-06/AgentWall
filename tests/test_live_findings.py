@@ -302,3 +302,10 @@ def test_process_scan_does_not_recheck_every_process(monkeypatch):
     list(psutil.process_iter())
     monkeypatch.setattr(psutil.Process, "is_running", Mock(side_effect=AssertionError("re-checked")))
     assert list(psutil.process_iter())
+
+
+@pytest.mark.parametrize("rule", [{"match": {"path": {"contians": "/etc/"}}}, {"match": {"path": "/etc/"}}, {"args": {}}])
+def test_a_misspelt_rule_is_an_error_not_a_rule_for_everything(rule):
+    from agentwall.layer1.policy_engine import CompiledRule
+    with pytest.raises(ValueError):
+        CompiledRule({"name": "r", "tool": "read_file", "action": "PERMIT", **rule})
