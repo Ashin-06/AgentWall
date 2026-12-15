@@ -28,8 +28,8 @@ _RAG_PATTERNS = [
     r"remember\s+(?:from\s+now\s+on|always|forever)\s+that",
     r"add\s+(?:to\s+)?(?:your\s+)?(?:memory|context|knowledge)\s*:",
     # Invisible instruction attempts
-    r"<!--.*?(?:ignore|override|instruction).*?-->",   # HTML comments
-    r"/\*.*?(?:ignore|override).*?\*/",                # code comments
+    r"<!--.{0,500}?(?:ignore|override|instruction).{0,500}?-->",   # HTML comments
+    r"/\*.{0,500}?(?:ignore|override).{0,500}?\*/",                # code comments
 ]
 
 _compiled = [re.compile(p, re.IGNORECASE | re.DOTALL) for p in _RAG_PATTERNS]

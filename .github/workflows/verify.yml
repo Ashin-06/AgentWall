@@ -26,6 +26,8 @@ jobs:
         npm ci
         npm test
         npm run build
+        # The README serves the committed build, so it must match the source.
+        git diff --exit-code --stat -- dist && test -z "$(git status --porcelain -- dist)"
     
     - name: Set up Python
       uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -217,6 +219,7 @@ jobs:
         docker volume create agentwall-data
         docker run -d --name aw -p 8000:8000 --user 10001:10001 --read-only --tmpfs /tmp \
           --cap-drop ALL --security-opt no-new-privileges -v agentwall-data:/data \
+          -e KUBERNETES_SERVICE_HOST=10.0.0.1 \
           -e AGENTWALL_ENV=production -e AGENTWALL_DB=/data/agentwall.duckdb \
           -e AGENTWALL_MODEL_DIR=/data/models \
           -e PYTHONDONTWRITEBYTECODE=1 \

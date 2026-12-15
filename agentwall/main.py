@@ -115,6 +115,41 @@ dashboard_dist = os.path.join(root_dir, "dashboard", "dist")
 final_static_path = dashboard_dist if os.path.exists(dashboard_dist) else os.path.join(os.path.dirname(__file__), "static")
 print(f"[Dashboard] Serving from: {final_static_path}")
 
+MAX_BODY = int(os.getenv("AGENTWALL_MAX_BODY_BYTES", str(10 * 1024 * 1024)))
+
+
+def canonical_json(body) -> bytes:
+    """Sorted JSON bytes. Raises ValueError for what Python parses but cannot store or send on
+    (NaN, Infinity, half of a surrogate pair)."""
+    return json.dumps(body, sort_keys=True, allow_nan=False, ensure_ascii=False).encode()
+
+
+class BodyLimit:
+    """Reject request bodies over MAX_BODY, whether or not the client declares the length."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        declared = dict(scope["headers"]).get(b"content-length", b"0")
+        if declared.isdigit() and int(declared) > MAX_BODY:
+            return await JSONResponse(status_code=413, content={"detail": "Request body too large"})(scope, receive, send)
+        seen = 0
+
+        async def counted():
+            nonlocal seen
+            msg = await receive()
+            seen += len(msg.get("body", b""))
+            if seen > MAX_BODY:
+                raise HTTPException(status_code=413, detail="Request body too large")
+            return msg
+
+        await self.app(scope, counted, send)
+
+
+app.add_middleware(BodyLimit)
+
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, HTMLResponse
 
@@ -168,7 +203,7 @@ active_connections = set()
 
 @app.websocket("/ws/intercept")
 async def websocket_endpoint(websocket: WebSocket):
-    """Clients send {"type": "auth", "token": "<jwt or api key>"} first; tokens stay out of URLs and logs."""
+    """Dashboard clients send {"type": "auth", "token": "<admin jwt>"} first; tokens stay out of URLs and logs."""
     import agentwall.auth as auth_config
     await websocket.accept()
     if auth_config.AUTH_ENABLED:
@@ -176,7 +211,8 @@ async def websocket_endpoint(websocket: WebSocket):
             msg = json.loads(await asyncio.wait_for(websocket.receive_text(), timeout=5))
             if msg.get("type") != "auth":
                 raise ValueError("first message must be auth")
-            auth_config.require_auth_token(str(msg.get("token", "")))  # raises on a bad token
+            if auth_config.require_auth_token(str(msg.get("token", ""))).get("sub") != "admin":  # raises on a bad token
+                raise ValueError("alerts cover every agent: admin sign-in required")
         except Exception:
             await websocket.close(code=4003)
             return
@@ -215,22 +251,25 @@ async def login(req: LoginRequest, request: Request):
 async def intercept(request: Request, body: Dict[str, Any], auth=Depends(require_auth)):
     from agentwall.interceptor import normalise_raw
     from pydantic import ValidationError
+    claimed = body.get("agent_id")  # before normalising, which fills in a default
     try:
+        canonical_json(body)
         normalised = normalise_raw(body)
         call = InterceptRequest(**normalised)  # vibeaudit: ignore[BE009] pydantic validation model, nothing is written from it directly
-    except (KeyError, TypeError, ValueError, ValidationError):
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError, ValidationError):
         raise HTTPException(status_code=422, detail="Invalid tool-call payload")
     # Route through ShadowMode wrapper which handles the evaluation
     payload = call.model_dump()
     from agentwall.auth import resolve_agent
-    payload["agent_id"] = resolve_agent(auth, payload.get("agent_id"), "default")
+    payload["agent_id"] = resolve_agent(auth, claimed and payload["agent_id"], "default")
     payload["approval_token"] = request.headers.get("X-AgentWall-Approval-Token")
     res = await app.state.proxy.observe(payload)
     return res
 
 
 def require_admin(auth=Depends(require_auth)):
-    """HITL decisions need the dashboard (admin JWT); an agent's API key must not approve its own calls."""
+    """Approvals and everything that shows other agents' activity need the dashboard login (admin JWT):
+    an agent's API key must not approve its own calls or read the audit log."""
     import agentwall.auth as auth_config
     if auth_config.AUTH_ENABLED and auth.get("sub") != "admin":
         raise HTTPException(status_code=403, detail="Admin sign-in required")
@@ -276,41 +315,41 @@ async def sanitise_output(body: OutputRequest, auth=Depends(require_auth)):
     return await app.state.proxy.proxy.sanitise_output(body.model_dump())
 
 @app.get("/api/sessions")
-async def list_sessions(limit: int = Query(1000, ge=1, le=1000), auth=Depends(require_auth)):
+async def list_sessions(limit: int = Query(1000, ge=1, le=1000), auth=Depends(require_admin)):
     from agentwall.audit.schema import get_sessions
     return get_sessions(limit=limit)
 
 @app.get("/api/sessions/{session_id}")
 async def get_session_events(session_id: str, limit: int = Query(500, ge=1, le=1000),
                              after: float = Query(None, description="return events after this ts (cursor)"),
-                             auth=Depends(require_auth)):
+                             auth=Depends(require_admin)):
     """Events of a session in time order, at most `limit` per page. For the next page pass the
     last event's `ts` as `after`."""
     from agentwall.audit.schema import get_session_events
     return get_session_events(session_id, limit=limit, after=after)
 
 @app.get("/api/violations")
-async def list_violations(limit: int = Query(1000, ge=1, le=1000), auth=Depends(require_auth)):
+async def list_violations(limit: int = Query(1000, ge=1, le=1000), auth=Depends(require_admin)):
     from agentwall.audit.schema import get_violations
     return get_violations(limit=limit)
 
 @app.get("/api/risk-scores")
-async def get_risk_scores(auth=Depends(require_auth)):
+async def get_risk_scores(auth=Depends(require_admin)):
     from agentwall.audit.schema import get_risk_scores
     return get_risk_scores()
 
 @app.get("/api/campaigns")
-async def get_campaigns(auth=Depends(require_auth)):
+async def get_campaigns(auth=Depends(require_admin)):
     from agentwall.audit.schema import get_campaigns
     return get_campaigns()
 
 @app.get("/api/mitre-heatmap")
-async def get_mitre_heatmap(auth=Depends(require_auth)):
+async def get_mitre_heatmap(auth=Depends(require_admin)):
     from agentwall.audit.schema import get_mitre_stats
     return get_mitre_stats()
 
 @app.get("/api/attack-graph")
-async def get_attack_graph(auth=Depends(require_auth)):
+async def get_attack_graph(auth=Depends(require_admin)):
     return app.state.proxy.proxy.causal.export_graph()
 
 @app.get("/api/security-status")
@@ -347,9 +386,14 @@ UPSTREAM_HOSTS = {
 @app.post("/v1/proxy/{target_host:path}")
 async def universal_gateway(request: Request, target_host: str = "api.openai.com", auth=Depends(require_auth)):
     from agentwall import gateway
-    body = await request.json()
     from agentwall.auth import resolve_agent
+    import hashlib
     import uuid
+    try:
+        body = await request.json()
+        request_sha = hashlib.sha256(canonical_json(body)).hexdigest()
+    except (ValueError, RecursionError):
+        raise HTTPException(status_code=400, detail="The request body is not valid JSON")
     agent_id = resolve_agent(auth, request.headers.get("X-AgentWall-Agent"), "browser_intercept")
     session_id = request.headers.get("X-AgentWall-Session") or f"SESS_{uuid.uuid4().hex}"  # unguessable default
 
@@ -360,16 +404,25 @@ async def universal_gateway(request: Request, target_host: str = "api.openai.com
         raise HTTPException(status_code=400, detail="Unsupported upstream host")
     protocol = UPSTREAM_HOSTS[host]
     if request.url.path == "/v1/messages": protocol = "anthropic"
-    if body.get("stream") or ":streamGenerateContent" in target_host:
+    if protocol == "google" and not gateway.GOOGLE_PATH.fullmatch(target_host):
+        raise HTTPException(status_code=400, detail="Only models/{model}:generateContent is supported: other methods could not be checked")
+    if isinstance(body, dict) and body.get("stream"):
         raise HTTPException(status_code=400, detail="Streaming is not supported: responses could not be checked before the agent acts on them")
 
     # Request: tool calls in the conversation, then the message text as one synthetic call.
     observe = app.state.proxy.observe
-    calls = gateway.request_tool_calls(protocol, body)
-    texts = gateway.request_text(protocol, body)
-    if texts:
-        calls.append(("llm_request", {"messages": texts}))
-    blocked = await gateway.check_calls(observe, session_id, agent_id, calls, f"gw_req_{int(time.time())}_")
+    try:
+        view = gateway.inspection_view(protocol, body)
+        calls = gateway.request_tool_calls(protocol, view)
+        texts = gateway.request_text(protocol, view)
+    except gateway.MalformedBody as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except (AttributeError, TypeError):
+        raise HTTPException(status_code=400, detail=f"The request body does not have the {protocol} format")
+    blocked = await gateway.check_calls(observe, session_id, agent_id, calls, f"gw_hist_{int(time.time())}_", history=True)
+    if not blocked and texts:
+        blocked = await gateway.check_calls(observe, session_id, agent_id, [("llm_request", {"messages": texts})],
+                                            f"gw_req_{int(time.time())}_")
     if blocked:
         return _gateway_block(blocked)
 
@@ -388,19 +441,30 @@ async def universal_gateway(request: Request, target_host: str = "api.openai.com
         url = f"https://{target_host}"
         headers = {"x-goog-api-key": api_key}
 
-    status, data = await _forward(url, body, headers)
+    # An approved call is released from the response it was held in; the model is not asked again.
+    approval = request.headers.get("X-AgentWall-Approval-Token")
+    hitl = app.state.proxy.proxy.hitl
+    held_response = hitl.held_response(approval, session_id, agent_id, request_sha)
+    if held_response:
+        status, (data, approved) = 200, held_response
+    else:
+        approved = set()  # indexes of this response's calls a human has approved
+        status, data = await _forward(url, body, headers)
     if status >= 400 or not isinstance(data, dict):
         return JSONResponse(status_code=status, content=data)
 
     # Response: tool calls the model wants executed, then sanitise the text it returns.
-    resp_calls = gateway.response_tool_calls(protocol, data)
+    try:
+        resp_calls = gateway.response_tool_calls(protocol, data)
+    except (AttributeError, TypeError):
+        raise HTTPException(status_code=502, detail="The provider's response could not be checked")
     # Intent guard first: deterministic, so a call the user never asked for is stopped even if
     # every model-based layer is fooled.
-    approval = request.headers.get("X-AgentWall-Approval-Token")
-    hitl = app.state.proxy.proxy.hitl
-    for name, args in resp_calls:
+    for i, (name, args) in enumerate(resp_calls):
+        if i in approved:
+            continue
         try:
-            intent = intent_guard.check_body(protocol, body, [(name, args)], INTENT_POLICY)
+            intent = intent_guard.check_body(protocol, view, [(name, args)], INTENT_POLICY)
         except Exception as e:  # fail closed: a guard error denies the call, never lets it through
             intent = {"verdict": "BLOCK", "reason": f"intent guard error, call denied ({type(e).__name__})",
                       "tool": name, "arguments": args, "evidence": {}}
@@ -410,6 +474,7 @@ async def universal_gateway(request: Request, target_host: str = "api.openai.com
         # An admin approved this exact call (same session, agent, tool and arguments): it may run, once.
         if intent["verdict"] == "APPROVE" and approval and hitl.consume(approval, held_call):
             approval = None
+            approved.add(i)
             continue
         # Visible decision: the stopped call, why, and the untrusted passage it came from go to the
         # caller and to the audit log / SOC dashboard feed.
@@ -424,15 +489,19 @@ async def universal_gateway(request: Request, target_host: str = "api.openai.com
                "message": intent["reason"], "tool": name, "arguments": args,
                "evidence": intent["evidence"], "event_id": (event or {}).get("event_id")}
         if held:
-            from agentwall.hitl.manager import fingerprint
-            err["approval_token"] = token
-            err["call_sha256"] = fingerprint(held_call)  # the approval covers only this exact call
-            err["approve"] = (f"An admin approves with POST /api/hitl/{token}/approve; then resend the same request "
-                              "with header X-AgentWall-Approval-Token. The token works once, for this exact call.")
+            err.update(_hold(hitl, token, held_call, request_sha, data, approved))
         return JSONResponse(status_code=403, content={"error": err})
-    blocked = await gateway.check_calls(observe, session_id, agent_id, resp_calls, f"gw_resp_{int(time.time())}_")
+    blocked = await gateway.check_calls(observe, session_id, agent_id, resp_calls, f"gw_resp_{int(time.time())}_",
+                                        approval=approval, approved=approved)
     if blocked:
-        return _gateway_block(blocked)
+        resp = _gateway_block(blocked)
+        token = ((blocked.get("details") or {}).get("hitl") or {}).get("token")
+        if token:  # a high-risk capability: held for a human rather than refused
+            err = json.loads(resp.body)["error"]
+            held_call = {"session_id": session_id, "agent_id": agent_id}
+            err.update(type="agentwall_needs_approval", **_hold(hitl, token, held_call, request_sha, data, approved))
+            resp = JSONResponse(status_code=403, content={"error": err})
+        return resp
     gateway.sanitise_response(protocol, data, app.state.proxy.proxy.sanitiser.clean)
     return JSONResponse(status_code=status, content=data)
 
@@ -443,6 +512,15 @@ async def _forward(url: str, body: dict, headers: dict):
         resp = await client.post(url, json=body, headers=headers, timeout=60.0)  # vibeaudit: ignore[BE005] url is built from an allow-listed provider host (UPSTREAM_HOSTS); httpx does not follow redirects
     is_json = "json" in resp.headers.get("content-type", "")
     return resp.status_code, resp.json() if is_json else resp.text
+
+
+def _hold(hitl, token, call, request_sha, data, approved) -> dict:
+    """Keep the response for the approval to release; the error fields that tell the caller how."""
+    hitl.hold_response(token, request_sha, data, approved)
+    return {"approval_token": token, "session_id": call["session_id"], "call_sha256": hitl.call_sha(token),
+            "approve": (f"An admin approves with POST /api/hitl/{token}/approve; then resend the same request with headers "
+                        f"X-AgentWall-Session: {call['session_id']} and X-AgentWall-Approval-Token. The token works once, "
+                        "for this exact call.")}
 
 
 def _gateway_block(event: dict):

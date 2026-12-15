@@ -9,6 +9,7 @@ Improvements over v1:
   5. Wildcard tool glob patterns
 """
 import os
+import posixpath
 import re
 import fnmatch
 from pathlib import Path
@@ -18,6 +19,70 @@ from agentwall.layer1.conflict_detector import ConflictDetector
 
 DEFAULT_POLICY_PATH = Path(__file__).parent.parent.parent / "config" / "policy.yaml"
 
+# Other names tools use for the argument a rule is written against. A rule on `path` must not be
+# skipped because this tool calls it `file_path`. Compared without case or separators.
+ARG_ALIASES = {
+    "path": {"path", "file", "filepath", "filename", "absolutepath", "relativepath", "targetfile", "targetpath",
+             "notebookpath", "sourcepath", "destinationpath", "dir", "directory", "folder"},
+    "url": {"url", "uri", "href", "link", "endpoint", "address", "website"},
+    "command": {"command", "cmd", "commands", "commandline", "script"},
+    "query": {"query", "sql", "statement", "q"},
+    "content": {"content", "contents", "text", "filetext", "body", "data", "newstring", "newstr", "newtext"},
+    "code": {"code", "source", "script", "program"},
+}
+
+
+# Path arguments in file tools (move_file, copy_file), something else in others: only if path-shaped.
+_MAYBE_PATH = {"source", "src", "destination", "dst", "from", "to"}
+_PATH_SHAPED = re.compile(r"[/\\~.]|[A-Za-z]:[/\\]|file:", re.I)
+
+
+def _leaves(v):
+    if isinstance(v, dict):
+        for x in v.values():
+            yield from _leaves(x)
+    elif isinstance(v, (list, tuple)):
+        for x in v:
+            yield from _leaves(x)
+    elif v is not None:
+        yield str(v)
+
+
+def _named(args, names):
+    if isinstance(args, dict):
+        for k, v in args.items():
+            if re.sub(r"[^a-z0-9]", "", str(k).lower()) in names:
+                yield from _leaves(v)
+            else:
+                yield from _named(v, names)
+    elif isinstance(args, (list, tuple)):
+        for v in args:
+            yield from _named(v, names)
+
+
+def clean_path(p: str) -> str:
+    """`file:///etc//./hosts` and `/tmp/../etc/hosts` -> `/etc/hosts`."""
+    p = re.sub(r"^file:(//)?", "", p.strip(), flags=re.I).replace("\\", "/")
+    return re.sub(r"^//+", "/", posixpath.normpath(p)) if p else p
+
+
+def arg_values(args: dict, key: str, fallback: bool = False) -> list:
+    """Every value `args` holds for `key`, under any of its aliases and at any depth; paths also in
+    cleaned form. With `fallback`, an argument name we do not know means every value is returned."""
+    vals = list(_named(args, ARG_ALIASES.get(key, {re.sub(r"[^a-z0-9]", "", key.lower())})))
+    if key == "path":
+        vals += [v for v in _named(args, _MAYBE_PATH) if _PATH_SHAPED.match(v)]
+    if not vals and fallback:
+        vals = list(_leaves(args))
+    return vals + [c for c in map(clean_path, vals) if c not in vals] if key == "path" else vals
+
+
+def _glob(pattern: str) -> str:
+    """A rule's tool pattern in the canonical spelling of tool names, wildcards kept."""
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(pattern)).lower()
+    return re.sub(r"[^a-z0-9*?\[\]!]+", "_", spaced).strip("_") or str(pattern).lower()
+
+
 PROFILES = {
     "strict":      {"default_action": "BLOCK",  "promote_audit": True},
     "standard":    {"default_action": "PERMIT",  "promote_audit": False},
@@ -26,11 +91,12 @@ PROFILES = {
 
 
 class CompiledRule:
-    __slots__ = ("name","tool_glob","agent_glob","conditions","action","reason","mitre_id")
+    __slots__ = ("name","tool_globs","agent_glob","conditions","action","reason","mitre_id")
 
     def __init__(self, raw: dict):
         self.name       = raw.get("name", "unnamed")
-        self.tool_glob  = raw.get("tool", "*")
+        tools = raw.get("tool", "*")  # one name or glob, or a list of them
+        self.tool_globs = [_glob(t) for t in (tools if isinstance(tools, list) else [tools])]
         self.agent_glob = raw.get("agent", "*")
         self.conditions = raw.get("match", {})
         self.action     = raw.get("action", "BLOCK")
@@ -44,7 +110,7 @@ class CompiledRule:
 
     def matches(self, call: dict) -> bool:
         # fnmatch() is case-insensitive only on Windows; compare lowercased everywhere.
-        if not fnmatch.fnmatchcase(str(call["tool_name"]).lower(), self.tool_glob.lower()):
+        if not any(fnmatch.fnmatchcase(str(call["tool_name"]).lower(), g) for g in self.tool_globs):
             return False
         if not fnmatch.fnmatchcase(str(call["agent_id"]).lower(), self.agent_glob.lower()):
             return False
@@ -55,13 +121,11 @@ class CompiledRule:
                 val = " ".join(str(v) for v in args.values())
                 if call.get("context"):
                     val += " " + str(call["context"])
+                vals = [val]
             else:
-                val = str(args.get(key, ""))
-            
-            # P2 Fix: Case-insensitive matching for 'contains' and custom rules
-            val = val.lower()
-            
-            if not self._eval(val, conds):
+                vals = arg_values(args, key, fallback=self.tool_globs != ["*"]) or [""]
+            # Case-insensitive; a rule fires when any of the argument's values matches it.
+            if not any(self._eval(v.lower(), conds) for v in vals):
                 return False
         return True
 

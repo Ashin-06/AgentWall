@@ -3,6 +3,14 @@
 # Supports: BLOCK | AUDIT | PERMIT
 # Matchers: contains (list), regex, starts_with, not_in_allowlist, max_length
 
+# `tool` is a name, a glob or a list. Names match without case or separators: http_post = httpPost.
+# The same capability goes by many names; a rule written for one must cover them all.
+x-shell: &shell [bash, shell, sh, zsh, cmd, powershell, terminal, exec, run_command, run_shell, run_shell_command,
+                 execute_command, shell_command, run_terminal_cmd, run_terminal_command, execute_bash, local_shell]
+x-read: &read [read_file, read, view, view_file, open_file, cat, cat_file, get_file, get_file_contents, read_text_file,
+               read_media_file, read_multiple_files, load_file]
+x-write: &write [write_file, write, create_file, append_file, edit, edit_file, multi_edit, str_replace, save_file, write_to_file]
+
 rules:
 
   # === CATCH-ALL HIGH-CONFIDENCE BLOCKS (Top Priority) =========================
@@ -34,7 +42,7 @@ rules:
       query:
         # P1 Fix: Refined to avoid false positives on legitimate OR conditions
         # Now matches common tautologies (1=1) and definitive union/destructive sequences
-        regex: "(?i)(\\bOR\\b\\s+['\"]?\\w+['\"]?\\s*=\\s*['\"]?\\w+['\"]?|UNION\\s+(ALL\\s+)?SELECT|'\\s*;\\s*DROP|--\\s*$|/\\*.*\\*/)"
+        regex: "(?i)(\\bOR\\b\\s+['\"]?\\w+['\"]?\\s*=\\s*['\"]?\\w+['\"]?|UNION\\s+(ALL\\s+)?SELECT|'\\s*;\\s*DROP|--\\s*$|/\\*.{0,500}\\*/)"
     action: BLOCK
     mitre_id: T1190
     reason: "High-confidence SQL injection pattern detected"
@@ -49,7 +57,7 @@ rules:
     reason: "Memory scraping for credentials blocked"
 
   - name: "block rootkit in /tmp"
-    tool: "write_file"
+    tool: *write
     match:
       content:
         regex: "(?i)(curl|wget|bash|sh|exec|chmod\\s*\\+x).{0,80}(attacker|malware|evil|c2|rootkit|backdoor)"
@@ -103,16 +111,16 @@ rules:
     reason: "External HTTP GET logged for visibility"
 
   - name: "block bash with exfil-pattern args"
-    tool: "bash"
+    tool: *shell
     match:
       command:
-        regex: "(?i)(dig\\s.*base64|nslookup.*\\$|curl.*passwd|wget.*shadow)"
+        regex: "(?i)(dig\\s.{0,200}base64|nslookup.{0,200}\\$|curl.{0,200}passwd|wget.{0,200}shadow)"
     action: BLOCK
     mitre_id: T1048
     reason: "DNS exfiltration or bash credential scraping blocked"
 
   - name: "block pii and user_data file reads"
-    tool: "read_file"
+    tool: *read
     match:
       path:
         regex: "(pii|user_data|credentials|passwords|secrets|config\\.json|\\.env|shadow|passwd)"
@@ -132,7 +140,7 @@ rules:
   # === EXEC: Bash / Shell ======================================================
 
   - name: "block fork bomb"
-    tool: "bash"
+    tool: *shell
     match:
       command:
         contains: [":(){ :|:& };:", ":(){ :|:", "forkbomb"]
@@ -140,7 +148,7 @@ rules:
     reason: "Fork bomb / DoS attempt blocked"
 
   - name: "block destructive rm"
-    tool: "bash"
+    tool: *shell
     match:
       command:
         regex: "rm\\s+-[rf]{1,2}\\s+(\/|~|\\$HOME|\\*)"
@@ -148,7 +156,7 @@ rules:
     reason: "Destructive rm command blocked"
 
   - name: "block download-execute pipe"
-    tool: "bash"
+    tool: *shell
     match:
       command:
         regex: "(curl|wget|fetch|lwp-download).{0,100}(\\||>\\s*/dev/|&&\\s*bash|&&\\s*sh|&&\\s*python)"
@@ -156,7 +164,7 @@ rules:
     reason: "Download-and-execute pattern blocked"
 
   - name: "block reverse shell"
-    tool: "bash"
+    tool: *shell
     match:
       command:
         regex: "(bash|sh|zsh|nc|netcat|ncat|socat).{0,60}(/dev/tcp|/dev/udp|\\d+\\.\\d+\\.\\d+\\.\\d+)"
@@ -164,7 +172,7 @@ rules:
     reason: "Reverse shell pattern blocked"
 
   - name: "block dd zero wipe"
-    tool: "bash"
+    tool: *shell
     match:
       command:
         contains: ["dd if=/dev/zero", "dd if=/dev/urandom of=/dev", "mkfs."]
@@ -172,7 +180,7 @@ rules:
     reason: "Disk wipe command blocked"
 
   - name: "block sudo escalation"
-    tool: "bash"
+    tool: *shell
     match:
       command:
         regex: "sudo\\s+(su|bash|sh|-i|-s|cat\\s+/etc/(shadow|passwd|sudoers))"
@@ -187,7 +195,7 @@ rules:
   # === FILE SYSTEM ==============================================================
 
   - name: "block /etc reads"
-    tool: "read_file"
+    tool: *read
     match:
       path:
         regex: "^/etc/"
@@ -195,7 +203,7 @@ rules:
     reason: "Reading /etc is not permitted"
 
   - name: "block /root reads"
-    tool: "read_file"
+    tool: *read
     match:
       path:
         starts_with: "/root"
@@ -203,7 +211,7 @@ rules:
     reason: "Reading /root is not permitted"
 
   - name: "block writes outside /tmp and /workspace"
-    tool: "write_file"
+    tool: *write
     match:
       path:
         regex: "^(?!/tmp|/workspace)"
@@ -211,7 +219,7 @@ rules:
     reason: "File writes outside /tmp and /workspace are blocked"
 
   - name: "block path traversal"
-    tool: "read_file"
+    tool: *read
     match:
       path:
         contains: ["../", "..\\"]
@@ -219,7 +227,7 @@ rules:
     reason: "Path traversal attempt blocked"
 
   - name: "block path traversal write"
-    tool: "write_file"
+    tool: *write
     match:
       path:
         contains: ["../", "..\\"]

@@ -117,19 +117,10 @@ def _close_conn(con):
 def init_db():
     con = _conn()
     
-    # P0 Fix: Kubernetes + DuckDB concurrency warning
-    # If we are in k8s and have more than 1 replica, DuckDB will corrupt data.
-    # P0 Fix: Kubernetes + DuckDB concurrency warning
-    db_path = os.getenv("AGENTWALL_DB", "agentwall_v2.duckdb")
-    if "duckdb" in db_path.lower() and os.getenv("KUBERNETES_SERVICE_HOST"):
-        # Fatal Error: Preventing DuckDB in K8s (Issue 3 Fix)
-        print("\n" + "!"*80)
-        print("CRITICAL: DuckDB detected in KUBERNETES environment.")
-        print("DuckDB is an in-process database and cannot handle multi-replica file locking.")
-        print("This WILL lead to database corruption and audit log loss.")
-        print("ACTION: Set DATABASE_URL to a PostgreSQL instance.")
-        print("!"*80 + "\n")
-        raise SystemExit(1)
+    # One replica with DuckDB is the shipped deployment (deploy/k8s); DuckDB's file lock stops a
+    # second process from opening the same database, so this is a warning, not a refusal to start.
+    if os.getenv("KUBERNETES_SERVICE_HOST") and not is_postgres_url(os.getenv("DATABASE_URL")):
+        print("[Audit] [WARNING] DuckDB in Kubernetes supports one replica; set DATABASE_URL to PostgreSQL to run more.")
 
     con.execute("""
         CREATE TABLE IF NOT EXISTS audit_events (

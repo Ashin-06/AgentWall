@@ -93,6 +93,13 @@ def normalise_leetspeak(text: str) -> str:
     return text.translate(LEET_MAP).lower()
 
 
+def canonical_tool(name: str) -> str:
+    """One spelling per tool, so a rule for `http_post` also covers httpPost, http-post and HTTP_Post."""
+    from agentwall.intent_guard import _name_words
+    name = normalise_text(name)
+    return "_".join(_name_words(name)) or name.lower()
+
+
 class TextNormaliser:
     """Applies all normalisation steps to a tool call dict (in-place copy)."""
 
@@ -101,9 +108,10 @@ class TextNormaliser:
         import copy
         c = copy.deepcopy(call)
         # Policy rules match tool and agent names exactly, so "Bash " must not slip past a "bash" rule.
-        for key in ("tool_name", "agent_id"):
-            if isinstance(c.get(key), str):
-                c[key] = normalise_text(c[key]).lower()
+        if isinstance(c.get("tool_name"), str):
+            c["tool_name"] = canonical_tool(c["tool_name"])
+        if isinstance(c.get("agent_id"), str):
+            c["agent_id"] = normalise_text(c["agent_id"]).lower()
         c["arguments"] = self._normalise_obj(c.get("arguments", {}))
         if c.get("context"):
             c["context"] = normalise_text(c["context"])

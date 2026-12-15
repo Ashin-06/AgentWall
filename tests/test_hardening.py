@@ -43,12 +43,13 @@ def test_websocket_accepts_without_auth_when_disabled(client):
 
 def test_websocket_auth_message(client, auth_on):
     with client.websocket_connect("/ws/intercept") as ws:
-        ws.send_text(json.dumps({"type": "auth", "token": KEY}))
+        ws.send_text(json.dumps({"type": "auth", "token": client.post("/auth/login", json={"password": "test_admin"}).json()["token"]}))
         _wait_for(lambda: main.active_connections)
-    with client.websocket_connect("/ws/intercept") as ws:
-        ws.send_text(json.dumps({"type": "auth", "token": "not-valid"}))
-        with pytest.raises(WebSocketDisconnect):
-            ws.receive_text()
+    for token in ("not-valid", KEY):  # alerts cover every agent, so an agent's key is refused too
+        with client.websocket_connect("/ws/intercept") as ws:
+            ws.send_text(json.dumps({"type": "auth", "token": token}))
+            with pytest.raises(WebSocketDisconnect):
+                ws.receive_text()
 
 
 def test_root_without_dashboard_build_writes_nothing(client, tmp_path, monkeypatch):

@@ -120,12 +120,7 @@ class DBWriteQueue:
                 )
                 if not req.future.done():
                     req.future.set_result(event_id)
-                
-                # BUG-4 Fix: Publish Merkle root on every write 
-                # (avoids 'tampered' false alarms between checkpoints)
-                from agentwall.audit.merkle import MerkleAuditLog
-                MerkleAuditLog().publish_root(con=self._con)
-                    
+
                 # BROADCAST (Issue 16)
                 if hasattr(self, '_broadcast_cb') and self._broadcast_cb:
                     try:
