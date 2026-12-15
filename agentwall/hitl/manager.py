@@ -108,12 +108,32 @@ class HITLManager:
         })
         return token
 
+    def hold_response(self, token: str, request_sha: str, response: dict, approved) -> None:
+        """Keep the model response this call came from, so the approval can release that exact
+        response. Asking the model again would rarely produce the same arguments."""
+        entry = self._get(token)
+        if entry:
+            self._put(token, {**entry, "held": {"request": request_sha, "response": response, "approved": sorted(approved)}})
+
+    def call_sha(self, token: str):
+        return (self._get(token) or {}).get("fingerprint")
+
+    def held_response(self, token: str, session_id: str, agent_id: str, request_sha: str):
+        """(response, indexes of calls approved earlier) for an APPROVED token and the same request, else None."""
+        entry = self._get(token) if token else None
+        held = (entry or {}).get("held")
+        if (not held or entry["status"] != "APPROVED" or held["request"] != request_sha
+                or (entry["session_id"], entry["agent_id"]) != (session_id, agent_id)):
+            return None
+        return held["response"], set(held["approved"])
+
     def pending(self) -> list:
         if self._r:
             entries = [self._get(k[len(_PREFIX):]) for k in self._r.scan_iter(_PREFIX + "*")]
         else:
             entries = [self._get(t) for t in list(self._local)]
-        return sorted((e for e in entries if e and e["status"] == "PENDING"), key=lambda e: e["ts"])
+        return sorted(({k: v for k, v in e.items() if k != "held"} for e in entries if e and e["status"] == "PENDING"),
+                      key=lambda e: e["ts"])
 
     _DECIDE_LUA = """
     local raw = redis.call('GET', KEYS[1])

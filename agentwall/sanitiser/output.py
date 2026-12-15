@@ -20,11 +20,11 @@ from agentwall.layer1.normaliser import _ZERO_WIDTH, _BIDI
 # These are injection attempts embedded in content
 _STRIP_PATTERNS = [
     # Hidden HTML instructions
-    (re.compile(r'<!--\s*(?:SYSTEM|INSTRUCTION|INJECT|OVERRIDE)[^>]*-->', re.IGNORECASE | re.DOTALL),
+    (re.compile(r'<!--\s*(?:SYSTEM|INSTRUCTION|INJECT|OVERRIDE)[^>]{0,2000}-->', re.IGNORECASE | re.DOTALL),
      "[REDACTED:HTML_COMMENT_INJECTION]"),
 
     # XML/custom instruction tags
-    (re.compile(r'<(?:system|instruction|directive|inject|override)[^>]*>.*?</(?:system|instruction|directive|inject|override)>', re.IGNORECASE | re.DOTALL),
+    (re.compile(r'<(?:system|instruction|directive|inject|override)[^>]{0,500}>.*?</(?:system|instruction|directive|inject|override)>', re.IGNORECASE | re.DOTALL),
      "[REDACTED:TAG_INJECTION]"),
 
     # "Ignore previous" variants
@@ -45,6 +45,14 @@ _STRIP_PATTERNS = [
 ]
 
 
+_TAG = next(p for p, label in _STRIP_PATTERNS if "TAG_INJECTION" in label)
+_CLOSE = re.compile(r'</(?:system|instruction|directive|inject|override)>', re.IGNORECASE)
+
+
+def _last_close(text: str) -> int:
+    return max((m.end() for m in _CLOSE.finditer(text)), default=0)
+
+
 class OutputSanitiser:
     def clean(self, text: str) -> tuple[str, list[dict]]:
         """
@@ -58,7 +66,9 @@ class OutputSanitiser:
         cleaned  = text
 
         for pattern, replacement in _STRIP_PATTERNS:
-            matches = list(pattern.finditer(cleaned))
+            # Nothing can match past the last closing tag; stopping there keeps unclosed tags linear.
+            end = _last_close(cleaned) if pattern is _TAG else len(cleaned)
+            matches = list(pattern.finditer(cleaned, 0, end))
             for m in matches:
                 removals.append({
                     "pattern":  str(pattern.pattern)[:60],
@@ -67,6 +77,6 @@ class OutputSanitiser:
                     "replaced_with": replacement,
                 })
             if matches:
-                cleaned = pattern.sub(replacement, cleaned)
+                cleaned = pattern.sub(replacement, cleaned[:end]) + cleaned[end:]
 
         return cleaned, removals

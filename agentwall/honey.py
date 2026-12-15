@@ -39,6 +39,9 @@ class HoneyTokenDefence:
         """Load honey tokens from environment (set these in .env)."""
         for key, val in os.environ.items():
             if key.startswith("AGENTWALL_HONEY_"):
+                if len(val) < 8:  # an empty or tiny token would match ordinary arguments and lock sessions
+                    print(f"[HoneyToken] {key} ignored: a honey token needs at least 8 characters.")
+                    continue
                 desc = key.replace("AGENTWALL_HONEY_", "").lower().replace("_", " ")
                 self._tokens[val] = desc
 

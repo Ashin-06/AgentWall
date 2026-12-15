@@ -36,7 +36,8 @@ class RBACEngine:
         try:
             with open(path, encoding="utf-8") as f:
                 data = yaml.safe_load(f) or {}
-            return data.get("rbac", {})
+            # Agent ids reach check() lowercased; a role named "FinanceBot" must still apply.
+            return {str(name).lower(): role for name, role in (data.get("rbac") or {}).items()}
         except FileNotFoundError:
             return {}
 
@@ -63,7 +64,9 @@ class RBACEngine:
         allowed_tools = role_config.get("allowed_tools", [])
         deny_others   = role_config.get("deny_all_others", False)
 
-        if allowed_tools and tool_name not in allowed_tools:
+        from agentwall.layer1.policy_engine import _glob, arg_values
+        import fnmatch
+        if allowed_tools and not any(fnmatch.fnmatchcase(str(tool_name).lower(), _glob(t)) for t in allowed_tools):
             if deny_others or role_config.get("strict", False):
                 return {
                     "allowed": False,
@@ -73,15 +76,8 @@ class RBACEngine:
 
         # Check path restrictions if applicable
         if "allowed_paths" in role_config:
-            import fnmatch
-            path_arg = (call.get("arguments", {}).get("path", "") or
-                        call.get("arguments", {}).get("file", ""))
-            if path_arg:
-                allowed = any(
-                    fnmatch.fnmatch(path_arg, pattern)
-                    for pattern in role_config["allowed_paths"]
-                )
-                if not allowed:
+            for path_arg in filter(None, arg_values(call.get("arguments") or {}, "path")):
+                if not any(fnmatch.fnmatch(path_arg, pattern) for pattern in role_config["allowed_paths"]):
                     return {
                         "allowed": False,
                         "reason":  f"RBAC: path '{path_arg}' not in allowed paths for '{agent_id}'",

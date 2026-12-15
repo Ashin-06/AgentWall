@@ -135,7 +135,7 @@ class LLMInjectionClassifier:
             from agentwall.layer3._heuristics import heuristic_score
             score, matches = heuristic_score(normalise_text(text), goal=goal)
             reason = f"Heuristic match: {', '.join(matches[:2])}" if matches else "Suspicious pattern detected"
-            res = {"score": score, "source": "llm_error_fallback", "error": str(e), "matches": matches, "reasoning": reason}
+            res = {"score": score, "source": "llm_error_fallback", "error": f"{type(e).__name__}: {e}", "matches": matches, "reasoning": reason}
             return res
 
     def _parse_json_result(self, raw: str, source: str) -> dict:

@@ -196,7 +196,12 @@ class AgentWallProxy:
         }
 
         # -- Text normalisation (adversarial hardening) ---------------------
+        original_name = str(call["tool_name"])
         call = self.normaliser.normalise_call(call)
+        # A call already in the conversation was decided (and audited, rate-counted, approved) when the
+        # model made it. Re-checking history applies policy, RBAC and honeytokens only; counting it
+        # again would block long conversations and every one that contains an approved call.
+        history = bool(raw_payload.get("from_history"))
         
         # 95% Readiness: Global System Lockdown Check
         if self._system_lockdown_active:
@@ -238,7 +243,7 @@ class AgentWallProxy:
             )
 
         # -- Layer 1: Fast path (SHORT-CIRCUIT) -------------------------------
-        rate_result   = self.rate.check(call)
+        rate_result   = {"blocked": False} if history else self.rate.check(call)
         if rate_result["blocked"]:
             return await self._finalise(call, BLOCK, rate_result["reason"], {"rate": rate_result}, "T1498", t_start)
 
@@ -247,19 +252,23 @@ class AgentWallProxy:
         l1_res = self.policy.check(call)
         t_eval["layer1"] = (time.perf_counter() - t1_start) * 1000
         
-        # P0 Fix: Ensure Causal Graph records BLOCKED events for visualization
-        causal_task_early = asyncio.to_thread(self.causal.analyse, call)
-
         if l1_res["action"] == BLOCK:
-            await causal_task_early # Ensure it's recorded before we return
+            if not history:
+                await asyncio.to_thread(self.causal.analyse, call)  # blocked calls belong in the graph too
             return await self._finalise(call, BLOCK, l1_res["reason"], {"policy": l1_res}, l1_res.get("mitre_id"), t_start)
 
         rbac_result = self.rbac.check(call)
         if not rbac_result["allowed"]:
-            await causal_task_early
+            if not history:
+                await asyncio.to_thread(self.causal.analyse, call)
             return await self._finalise(call, BLOCK, rbac_result["reason"], {"rbac": rbac_result}, "T1078", t_start)
+        if history:
+            return {"verdict": PERMIT, "reason": "Already decided when the model made the call.",
+                    "tool_name": call["tool_name"], "details": {}}
 
         # -- Apply PII Masking ------------------------------------------------
+        # Approvals use the unmasked call: masked, two different recipients look the same.
+        approval_call = {**call, "tool_name": original_name}
         call, pii_matches = mask_call_arguments(call)
 
         # Record delegation (Issue 2)
@@ -273,7 +282,7 @@ class AgentWallProxy:
         trust_task   = asyncio.to_thread(self.trust_graph.check_delegation, call)
         
         anomaly_res, rag_res, trust_res, causal_res = await asyncio.gather(
-            anomaly_task, rag_task, trust_task, causal_task_early
+            anomaly_task, rag_task, trust_task, asyncio.to_thread(self.causal.analyse, call)
         )
 
         # Trust Graph Enforcement (Issue 3)
@@ -346,11 +355,11 @@ class AgentWallProxy:
 
         # HITL: a high-risk tool is held until an admin approves this exact call (single use).
         approval = raw_payload.get("approval_token")
-        if approval and self.hitl.consume(approval, call):
+        if raw_payload.get("human_approved") or (approval and self.hitl.consume(approval, approval_call)):
             hitl_res = {"requires_hitl": False, "approved": True}
             reason = "Permitted after human approval."
         else:
-            hitl_res = self.hitl.check_hitl_required(call)
+            hitl_res = self.hitl.check_hitl_required(approval_call)
             if hitl_res["requires_hitl"]:
                 verdict = BLOCK
                 reason = f"Awaiting human approval: resend with X-AgentWall-Approval-Token once approved ({hitl_res['token']})"
@@ -434,7 +443,8 @@ class AgentWallProxy:
             "agent_id":   call["agent_id"],
             "session_id": call["session_id"],
             "tool_name":  call["tool_name"],
-            "arguments":  call["arguments"],
+            # Masked here, on the one path to the audit log, so early blocks are covered too.
+            "arguments":  mask_call_arguments(call)[0]["arguments"],
             "verdict":    verdict,
             "reason":     reason,
             "mitre_id":   mitre_id,

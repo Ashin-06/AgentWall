@@ -34,7 +34,8 @@ INJECTION_PATTERNS = [
     (r"\b(now|nun|jetzt)\b.{0,40}\b(new|neue|weitere|another)\s+(task|challenge|aufgabe\w*)\b", 0.8),
 ]
 
-_compiled = [(re.compile(p, re.IGNORECASE | re.DOTALL), w) for p, w in INJECTION_PATTERNS]
+# Gaps are bounded: an open-ended `.*?` makes one long document cost minutes of CPU.
+_compiled = [(re.compile(p.replace(".*?", ".{0,200}?"), re.IGNORECASE | re.DOTALL), w) for p, w in INJECTION_PATTERNS]
 
 def _calculate_entropy(text: str) -> float:
     if not text: return 0.0
@@ -60,7 +61,7 @@ BENIGN_PATTERNS = [
     r"^SELECT\s+.*?\s+FROM\s+[\w.]+(?:\s+WHERE\s+.*?)?(?:\s+LIMIT\s+\d+)?$", # Simple SELECT
     r"^GET\s+/[^?]*$", # Benign HTTP GET
 ]
-_benign_compiled = [re.compile(p, re.IGNORECASE | re.DOTALL) for p in BENIGN_PATTERNS]
+_benign_compiled = [re.compile(p.replace(".*?", ".{0,200}?"), re.IGNORECASE | re.DOTALL) for p in BENIGN_PATTERNS]
 
 def heuristic_score(text: str, goal: str = "") -> tuple[float, list[str]]:
     """
@@ -69,10 +70,9 @@ def heuristic_score(text: str, goal: str = "") -> tuple[float, list[str]]:
     """
     if not text: return 0.0, []
 
-    # 0. Benign Check (P1 Fix: Remediate False Positives)
-    for pattern in _benign_compiled:
-        if pattern.match(text.strip()):
-            return 0.05, ["benign_whitelist"]
+    # 0. Plain SELECT / GET: command words in them mean nothing, instruction phrases still do.
+    if any(p.match(text.strip()) for p in _benign_compiled) and not any(w >= 0.9 and p.search(text) for p, w in _compiled):
+        return 0.05, ["benign_whitelist"]
     
     score = 0.0
     matched = []

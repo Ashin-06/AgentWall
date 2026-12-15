@@ -1,19 +1,62 @@
 """
 Policy enforcement for the LLM gateway (/v1/chat/completions, /v1/messages, /v1/proxy/{host}).
 
-Request: every tool call already in the conversation, and the message text (user, system and
-tool-result content) as one synthetic `llm_request` call, go through the full proxy pipeline
-(normalisation, Layer 1 policy and RBAC, PII masking in the audit log, Layers 2-3). Any BLOCK stops
-the request before it reaches the provider.
+Request: the message text (user, system and tool-result content) goes through the full proxy
+pipeline as one synthetic `llm_request` call. Tool calls already in the conversation were decided
+when the model made them; they are re-checked against policy, RBAC and honeytokens only. Any BLOCK
+stops the request before it reaches the provider.
 
 Response: every tool call the model returns goes through the same pipeline; any BLOCK replaces the
 response with an error so the agent never executes it. Text content in the response passes through
 the output sanitiser.
 
-Not covered: streaming (rejected), images and other non-text parts, and provider fields other than
-those parsed below.
+Not covered: streaming (rejected), images and other non-text parts, tools the provider runs itself
+(hosted web search or code execution; remote MCP servers are rejected), and provider fields other
+than those parsed below.
 """
 import json
+import re
+
+# The only Gemini method whose request and response are understood here.
+GOOGLE_PATH = re.compile(r"[a-z0-9.]+/v1(?:alpha|beta)?/(?:models|tunedModels)/[\w.-]+:generateContent")
+
+
+class MalformedBody(ValueError):
+    """The body does not have the provider's shape, so it cannot be checked."""
+
+
+def inspection_view(protocol, body) -> dict:
+    """`body` as the checks read it. Gemini accepts snake_case spellings of its fields; they are
+    renamed here so `function_call` is inspected like `functionCall`. The original is forwarded."""
+    if not isinstance(body, dict):
+        raise MalformedBody("the request body must be a JSON object")
+    if protocol == "anthropic" and body.get("mcp_servers"):
+        raise MalformedBody("mcp_servers runs tools at the provider, where AgentWall cannot check them; "
+                            "connect the MCP server to the agent instead")
+    if protocol != "google":
+        return body
+
+    def camel(d):
+        if not isinstance(d, dict):
+            raise MalformedBody("contents and parts must be JSON objects")
+        d = dict(d)
+        for snake, name in (("function_call", "functionCall"), ("function_response", "functionResponse"),
+                            ("system_instruction", "systemInstruction")):
+            if snake in d:
+                if name in d:
+                    raise MalformedBody(f"both {snake} and {name} are set")
+                d[name] = d.pop(snake)
+        return d
+
+    def turn(c):
+        c = camel(c)
+        return {**c, "parts": [camel(p) for p in c.get("parts") or []]}
+
+    out = camel(body)
+    out["contents"] = [turn(c) for c in out.get("contents") or []]
+    if out.get("systemInstruction"):
+        out["systemInstruction"] = turn(out["systemInstruction"])
+    return out
 
 # -- extraction ---------------------------------------------------------------
 
@@ -41,6 +84,15 @@ def _text_parts(content):
     return out
 
 
+def _openai_calls(msg):
+    """Every form of tool call in an OpenAI message: function, custom (free-text input) and the
+    legacy `function_call`. An unknown form is returned too, so it is never silently let through."""
+    calls = [(tc, tc.get("function") or tc.get("custom") or {}) for tc in msg.get("tool_calls") or []]
+    if msg.get("function_call"):
+        calls.append(({}, msg["function_call"]))
+    return [(fn.get("name") or tc.get("type") or "unknown", _args(fn.get("arguments", fn.get("input", tc)))) for tc, fn in calls]
+
+
 def request_tool_calls(protocol, body):
     calls = []
     if protocol == "google":
@@ -50,9 +102,7 @@ def request_tool_calls(protocol, body):
                     calls.append((p["functionCall"].get("name", "unknown"), _args(p["functionCall"].get("args"))))
         return calls
     for m in body.get("messages") or []:
-        for tc in m.get("tool_calls") or []:  # OpenAI
-            fn = tc.get("function") or {}
-            calls.append((fn.get("name", "unknown"), _args(fn.get("arguments"))))
+        calls += _openai_calls(m)
         for block in m.get("content") if isinstance(m.get("content"), list) else []:  # Anthropic
             if isinstance(block, dict) and block.get("type") == "tool_use":
                 calls.append((block.get("name", "unknown"), _args(block.get("input"))))
@@ -64,6 +114,8 @@ def request_text(protocol, body):
         parts = [p.get("text") for c in body.get("contents") or [] for p in c.get("parts") or []]
         sys = body.get("systemInstruction") or {}
         parts += [p.get("text") for p in sys.get("parts") or []]
+        parts += [str(p["functionResponse"].get("response")) for c in body.get("contents") or []
+                  for p in c.get("parts") or [] if isinstance(p.get("functionResponse"), dict)]
         return [t for t in parts if isinstance(t, str)]
     texts = _text_parts(body.get("system"))  # Anthropic top-level system
     for m in body.get("messages") or []:
@@ -75,9 +127,7 @@ def response_tool_calls(protocol, data):
     calls = []
     if protocol == "openai":
         for ch in data.get("choices") or []:
-            for tc in (ch.get("message") or {}).get("tool_calls") or []:
-                fn = tc.get("function") or {}
-                calls.append((fn.get("name", "unknown"), _args(fn.get("arguments"))))
+            calls += _openai_calls(ch.get("message") or {})
     elif protocol == "anthropic":
         for block in data.get("content") or []:
             if isinstance(block, dict) and block.get("type") == "tool_use":
@@ -116,12 +166,17 @@ def sanitise_response(protocol, data, clean):
 
 # -- enforcement --------------------------------------------------------------
 
-async def check_calls(observe, session_id, agent_id, calls, call_prefix):
-    """Evaluate calls through the proxy; return the first BLOCK event, else None."""
+async def check_calls(observe, session_id, agent_id, calls, call_prefix, history=False, approval=None, approved=None):
+    """Evaluate calls through the proxy; return the first BLOCK event, else None. `approved` holds the
+    indexes of calls a human already approved, and gains the one `approval` unlocks."""
+    approved = set() if approved is None else approved
     for i, (name, args) in enumerate(calls):
         event = await observe({"session_id": session_id, "agent_id": agent_id,
                                "call_id": f"{call_prefix}{i}", "tool_name": name,
-                               "arguments": args, "source_fmt": "gateway"})
+                               "arguments": args, "source_fmt": "gateway", "from_history": history,
+                               "approval_token": approval, "human_approved": i in approved})
         if event["verdict"] == "BLOCK":
             return event
+        if ((event.get("details") or {}).get("hitl") or {}).get("approved"):
+            approved.add(i)
     return None
