@@ -499,7 +499,8 @@ async def universal_gateway(request: Request, target_host: str = "api.openai.com
         if token:  # a high-risk capability: held for a human rather than refused
             err = json.loads(resp.body)["error"]
             held_call = {"session_id": session_id, "agent_id": agent_id}
-            err.update(type="agentwall_needs_approval", **_hold(hitl, token, held_call, request_sha, data, approved))
+            err["type"] = "agentwall_needs_approval"
+            err.update(_hold(hitl, token, held_call, request_sha, data, approved))
             resp = JSONResponse(status_code=403, content={"error": err})
         return resp
     gateway.sanitise_response(protocol, data, app.state.proxy.proxy.sanitiser.clean)

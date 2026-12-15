@@ -1,7 +1,7 @@
 """One test per defect found by running AgentWall as a user and as an attacker (December 2026)."""
 import json
 import time
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -293,3 +293,21 @@ def test_a_model_timeout_counts_as_a_failure(monkeypatch):
     proxy._injection = LLMInjectionClassifier()
     asyncio.run(proxy._run_semantic_guard({"tool_name": "x", "arguments": {"a": "hello there"}}))
     assert proxy.breaker_open
+
+
+def test_audit_reads_do_not_share_a_result_with_other_queries(client):
+    """The dashboard read rows that belonged to a query of the audit writer's thread."""
+    from agentwall.audit.schema import _conn
+    from agentwall.audit.write_queue import DBWriteQueue
+    reader = _conn()
+    reader.execute("SELECT 1, 2")
+    DBWriteQueue.get()._con.execute("SELECT 3")
+    assert reader.fetchall() == [(1, 2)]
+
+
+def test_process_scan_does_not_recheck_every_process(monkeypatch):
+    """psutil < 6 re-read every known process on each scan: 2.6 s per file event on Windows, holding the GIL."""
+    import psutil
+    list(psutil.process_iter())
+    monkeypatch.setattr(psutil.Process, "is_running", Mock(side_effect=AssertionError("re-checked")))
+    assert list(psutil.process_iter())
