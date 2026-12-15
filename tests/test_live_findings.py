@@ -14,15 +14,6 @@ KEY = "alpha-test-agent-key-0123456789abcdef0"
 
 
 @pytest.fixture
-def gw(client, monkeypatch):
-    client.app.state.proxy.proxy.injection.analyse = AsyncMock(return_value={"score": 0.0, "source": "test"})
-    monkeypatch.setenv("AGENTWALL_UPSTREAM_KEY", "test-upstream-key")
-    client.forward = AsyncMock(return_value=(200, _reply(content="ok")))
-    monkeypatch.setattr("agentwall.main._forward", client.forward)
-    return client
-
-
-@pytest.fixture
 def agent_key(monkeypatch):
     monkeypatch.setattr("agentwall.auth.AUTH_ENABLED", True)
     monkeypatch.setattr("agentwall.auth.API_KEYS", {KEY})
@@ -311,3 +302,10 @@ def test_process_scan_does_not_recheck_every_process(monkeypatch):
     list(psutil.process_iter())
     monkeypatch.setattr(psutil.Process, "is_running", Mock(side_effect=AssertionError("re-checked")))
     assert list(psutil.process_iter())
+
+
+@pytest.mark.parametrize("rule", [{"match": {"path": {"contians": "/etc/"}}}, {"match": {"path": "/etc/"}}, {"args": {}}])
+def test_a_misspelt_rule_is_an_error_not_a_rule_for_everything(rule):
+    from agentwall.layer1.policy_engine import CompiledRule
+    with pytest.raises(ValueError):
+        CompiledRule({"name": "r", "tool": "read_file", "action": "PERMIT", **rule})

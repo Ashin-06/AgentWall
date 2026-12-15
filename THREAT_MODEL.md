@@ -41,15 +41,16 @@ AgentWall's primary adversary is a **compromised AI agent** - an autonomous agen
 | Threat | AgentWall Response |
 |---|---|
 | Agent claims to be a different agent (`agent_id` manipulation) | **Mitigated** for API-key callers: each key in `AGENTWALL_API_KEYS` is bound to one agent (`agent_id=key`, required in production). A bound key always acts as its agent, a different `X-AgentWall-Agent` or body `agent_id` is rejected (403), and a bound identity cannot be claimed with any other credential. Default session IDs are random. The NAE cross-validates local processes against the OS process table. |
-| Rogue process spoofs a known agent name | **Mitigated**: Process table cross-validation via `psutil` checks PID, parent PID, and binary path - not just the process name string. |
+| Rogue process spoofs a known agent name | **Not mitigated**: attribution of file changes goes by process name and command line, open files, CPU use and the parent process. It is evidence for an investigation, not an identity check. |
 
 ### T - Tampering
 
 | Threat | AgentWall Response |
 |---|---|
 | Attacker modifies audit logs to hide actions | **Mitigated** against anyone without the HMAC key: each entry's HMAC covers every stored field, a sequence number and the previous hash, so edits, deletions, insertions and reordering are detected by `python -m agentwall.audit.chain` or `GET /api/audit/verify` (tested field by field in `tests/test_audit_chain.py`). **Not mitigated** against someone with both database and key access, or deletion of the newest entries: copy the chain head (or Merkle root) to storage the host cannot modify. Entries written before this chain format are reported as unverifiable. |
-| Attacker modifies `policy.yaml` to weaken rules | **Mitigated**: Policy file changes trigger a reload event that is itself logged. Production deployments should use read-only filesystem mounts. |
+| Attacker modifies `policy.yaml` to weaken rules | **Not mitigated by AgentWall**: the file is read at startup and changes are not logged. Mount it read-only, as the Kubernetes deployment does for the whole root filesystem. |
 | Agent manipulates its tool call arguments after inspection | **NOT Mitigated**: AgentWall inspects the call at the proxy boundary. If the agent has a side-channel to call the real API directly, the manipulation occurs outside inspection scope. |
+| An MCP server changes a tool's definition after review, or hides instructions in it | **Mitigated in the gateway** for changed definitions: held until an admin approves. A poisoned first definition is caught only when it matches known patterns. Adapters do not see definitions. |
 
 ### R - Repudiation
 
@@ -62,17 +63,17 @@ AgentWall's primary adversary is a **compromised AI agent** - an autonomous agen
 
 | Threat | AgentWall Response |
 |---|---|
-| Agent exfiltrates secrets via `http_post` | **Mitigated**: Honeytoken detection (`honey.py`) catches use of injected fake credentials. Policy engine blocks known exfiltration endpoints. |
+| Agent exfiltrates secrets via `http_post` | **Partially mitigated**: policy blocks external POSTs, the intent guard holds destinations the user did not give, and secrets read by one tool are tracked into others. Honeytokens (`honey.py`) catch decoys that **you** place in files or prompts and list in `AGENTWALL_HONEY_*`; AgentWall does not plant them. |
 | Agent reads sensitive files (`/etc/passwd`, `.env`) | **Mitigated**: Policy rules with `contains: /etc/` and `contains: .env` block and log these attempts. |
-| AgentWall dashboard exposes all agent traffic | **Mitigated**: JWT authentication required. HTTPS recommended for production (see `CONFIGURATION.md`). |
+| AgentWall dashboard exposes all agent traffic | **Mitigated**: the dashboard API, the live alerts and approvals need the admin login; an agent's key is refused. Arguments are stored with PII masked. Use HTTPS outside localhost. |
 
 ### D - Denial of Service
 
 | Threat | AgentWall Response |
 |---|---|
 | Agent makes millions of calls to exhaust API quota | **Mitigated**: Rate limiter (`layer1/rate_limiter.py`) enforces per-agent call rate limits. |
-| Agent sends massive payloads to fill audit log | **Partially Mitigated**: DuckDB handles large datasets efficiently. Payload size limits enforced at the proxy layer. |
-| Proxy itself crashes, blocking agent workflow | **Mitigated**: Failsafe mode (`failsafe.py`) detects proxy failure and can be configured to either fail-open (permit all) or fail-closed (block all). |
+| Agent sends massive payloads | **Partially mitigated**: bodies over `AGENTWALL_MAX_BODY_BYTES` (10 MB) are refused and the detectors run in linear time. The size of the audit log is not limited. |
+| Proxy itself crashes, blocking agent workflow | **By design**: no answer means no tool call, in the gateway and in every adapter. There is no fail-open mode. Run it under a supervisor and watch `/ready`. |
 
 ### E - Elevation of Privilege
 
@@ -90,7 +91,7 @@ The following threats are **outside AgentWall's current threat model**. Honest d
 | Threat | Reason Out of Scope |
 |---|---|
 | **Agent-Aware Bypass**: Agent detects proxy and routes directly to `api.openai.com` | Requires TLS interception or OS-level firewall rules (eBPF/iptables). This is a deliberate design trade-off to avoid breaking IDE integrations. |
-| **Prompt Injection in LLM Responses**: Malicious content in an LLM's response manipulates the next call | The proxy inspects outgoing tool calls but does not perform semantic analysis of LLM response content (addressed partially by Layer 3 semantic injection engine). |
+| **Injected text in the model's answer**: the answer itself misleads the user | The tool calls in an answer are checked and known injection phrases are removed from its text. Whether the text is true is not. |
 | **Encrypted Side-Channel Exfiltration**: Agent hides data in steganographic tool call arguments | Requires deep semantic content analysis beyond syntactic pattern matching. |
 | **Model Poisoning**: The underlying LLM itself has been fine-tuned to act maliciously | Out of scope for a network-layer firewall. Requires model-level provenance controls. |
 | **Physical Access / Host Compromise**: Attacker has root access to the host running AgentWall | AgentWall provides no protection once the host is compromised. |
@@ -103,12 +104,13 @@ The following threats are **outside AgentWall's current threat model**. Honest d
 | Property | Status | Mechanism |
 |---|---|---|
 | Audit Log Integrity | Verified (full-row chain; key holder and tail deletion need off-host anchoring) | HMAC-SHA256 chain over every field |
-| Attribution Non-Repudiation |  Guaranteed (logged) | OS process + timestamp |
+| Attribution of file changes | Best effort | Process table, open files, CPU use |
 | Policy Enforcement |  Enforced at boundary | Compiled YAML rules |
-| Secret Exfiltration Detection |  High confidence | Honeytoken 0% FPR |
+| Secret exfiltration | Partial | Intent guard, secret data-flow tracking, honeytokens you place |
 | Multi-Agent Privilege Separation |  Enforced | Trust Graph + RBAC |
 | Proxy Bypass Detection |  Not supported | Requires OS firewall |
-| LLM Response Inspection |  Partial | Layer 3 semantic engine |
+| Tool definitions (MCP poisoning, rug pull) | Changed definitions held; poisoned first ones by pattern only | `tool_pins.py` |
+| LLM Response Inspection | Tool calls fully; text by pattern | Full pipeline, output sanitiser |
 
 ## Prompt injection: the intent guard's trust boundary
 

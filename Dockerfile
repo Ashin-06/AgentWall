@@ -36,7 +36,6 @@ USER 10001
 
 ENV AGENTWALL_DB=/data/db/agentwall.duckdb
 ENV AGENTWALL_MODEL_DIR=/data/models
-ENV AGENTWALL_SPILLOVER_LOG=/data/audit_spillover.log
 ENV AGENTWALL_POLICY=/app/config/policy.yaml
 
 EXPOSE 8000
