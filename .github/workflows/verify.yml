@@ -57,7 +57,7 @@ jobs:
         PYTHONPATH: .
       run: |
         # The adapter tests run against the real SDKs (crewai is stubbed: it is too large to install here).
-        pip install langchain-core==1.9.5 anthropic==2.21.0
+        pip install "langchain-core<2" "anthropic<3"
         python -m pytest tests/
         
     - name: Run Evals Benchmarking (TPR/FPR)
