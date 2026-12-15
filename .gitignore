@@ -72,3 +72,6 @@ dashboard/cypress/screenshots/
 dashboard/cypress/videos/
 !submission/fixtures/*.txt
 submission/fixtures/actual_tool_log.txt
+
+# Code map for AI agents (see AGENTS.md)
+graphify-out/
