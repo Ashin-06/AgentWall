@@ -220,20 +220,12 @@ def verify_con(con, key) -> dict:
 
 
 def main(argv=None):
-    from pathlib import Path
-
     import duckdb
 
-    try:
-        from dotenv import load_dotenv
-
-        for candidate in (Path.cwd() / ".env", Path.cwd() / ".agentwall" / "keys" / "agentwall.env"):
-            if candidate.is_file():
-                load_dotenv(candidate, override=False)
-    except ImportError:
-        pass
-
     from agentwall.audit.schema import DB_PATH
+    from agentwall.paths import load_runtime_env
+
+    load_runtime_env()
 
     args = list(sys.argv[1:] if argv is None else argv)
     anchor_path = None

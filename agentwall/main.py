@@ -11,17 +11,13 @@ import urllib.parse
 import uuid
 from collections import defaultdict
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
+from agentwall.paths import load_runtime_env
 
-# Load .env and `agentwall init` env file BEFORE importing internal modules
-_env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
-if os.path.exists(_env_path):
-    load_dotenv(_env_path, override=False)
-_init_env_path = os.path.join(os.getcwd(), ".agentwall", "keys", "agentwall.env")
-if os.path.exists(_init_env_path):
-    load_dotenv(_init_env_path, override=False)
+# Load .env and fill empty placeholders from `agentwall init` BEFORE importing internal modules
+load_runtime_env(base_dir=Path(__file__).resolve().parent.parent)
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware

@@ -528,6 +528,31 @@ def test_cli_verify_chain_loads_dotenv_and_detects_tamper(monkeypatch, tmp_path)
     assert cli.main(["verify-chain", str(db_path)]) == 1
 
 
+def test_cli_init_fills_empty_dotenv_example_placeholders(monkeypatch, tmp_path):
+    import os
+    from unittest.mock import Mock
+
+    monkeypatch.chdir(tmp_path)
+    for var in ("AGENTWALL_HMAC_KEY", "AGENTWALL_HMAC_KEY_FILE", "AGENTWALL_JWT_SECRET", "AGENTWALL_DEV_MODE", "AGENTWALL_ENV"):
+        monkeypatch.delenv(var, raising=False)
+
+    (tmp_path / ".env").write_text(
+        "AGENTWALL_HMAC_KEY=\n"
+        "AGENTWALL_HMAC_KEY_FILE=\n"
+        "AGENTWALL_JWT_SECRET=\n"
+        "AGENTWALL_DEV_MODE=0\n",
+        encoding="utf-8",
+    )
+
+    assert cli.main(["init"]) == 0
+    run_mock = Mock()
+    monkeypatch.setattr("uvicorn.run", run_mock)
+    assert cli.main(["serve", "--host", "127.0.0.1", "--port", "8798"]) == 0
+    run_mock.assert_called_once()
+    assert os.environ.get("AGENTWALL_HMAC_KEY", "").strip() != ""
+    assert os.environ.get("AGENTWALL_JWT_SECRET", "").strip() != ""
+
+
 def test_ed25519_checkpoint_signing_and_public_key_only_verification(tmp_path):
     priv_pem, pub_pem = checkpoints.generate_ed25519_keypair()
     priv_path = tmp_path / "priv.pem"

@@ -16,16 +16,7 @@ import sys
 from pathlib import Path
 
 from agentwall.audit import chain, checkpoints
-from agentwall.paths import resolve_config_path
-
-
-def _load_runtime_env() -> None:
-    """Load `.env` and `agentwall init`'s generated env file without overriding explicit env vars."""
-    from dotenv import load_dotenv
-
-    for candidate in (Path.cwd() / ".env", Path.cwd() / ".agentwall" / "keys" / "agentwall.env"):
-        if candidate.is_file():
-            load_dotenv(candidate, override=False)
+from agentwall.paths import load_runtime_env, resolve_config_path
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -83,7 +74,7 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
-    _load_runtime_env()
+    load_runtime_env()
     if args.dev:
         os.environ["AGENTWALL_DEV_MODE"] = "1"
 
@@ -123,7 +114,7 @@ def cmd_verify_checkpoints(args: argparse.Namespace) -> int:
 
 
 def cmd_verify_chain(args: argparse.Namespace) -> int:
-    _load_runtime_env()
+    load_runtime_env()
     argv: list[str] = []
     if args.db:
         argv.append(args.db)
