@@ -49,9 +49,10 @@ To monitor LLM "Thoughts" (API requests), AgentWall provides a protocol-agnostic
 
 - **Unified Interface**: Supports OpenAI (`/v1/chat/completions`), Anthropic (`/v1/messages`), and Google Gemini API formats via protocol normalization.
 - **Transparent Interception**: Agents point their `base_url` to AgentWall (`http://localhost:8000/v1`).
-- **Request checks**: each tool call already in the conversation, and the message text as one synthetic `llm_request` call, go through the full pipeline (normalisation, Layer 1 policy and RBAC, PII masking in the audit log, Layers 2-3). Any BLOCK returns 403 and nothing is forwarded.
-- **Response checks**: each tool call the model returns goes through the same pipeline; a BLOCK replaces the response with a 403 so the agent never executes it. Response text passes through the output sanitiser.
-- **Not covered**: streaming requests are rejected (a stream could not be checked before the agent acts on it); images and other non-text parts are not inspected; PII is masked in the audit log but not removed from what is sent to the provider. Implementation: `agentwall/gateway.py`.
+- **Request checks**: the message text, as one synthetic `llm_request` call, goes through the full pipeline (normalisation, Layer 1 policy and RBAC, PII masking in the audit log, Layers 2-3). Tool calls already in the conversation were decided when the model made them; they are re-checked against policy, RBAC and honeytokens. New or changed tool definitions are compared with the stored ones (`agentwall/tool_pins.py`). Any BLOCK returns 403 and nothing is forwarded.
+- **Response checks**: each tool call the model returns goes through the intent guard and then the full pipeline; a BLOCK replaces the response with a 403 so the agent never executes it. Response text passes through the output sanitiser.
+- **Streaming**: the provider is asked for the whole answer; once checked, it is replayed as OpenAI or Anthropic events. The text arrives at once.
+- **Not covered**: the OpenAI Responses API; tools the provider runs itself; images and other non-text parts are not inspected; PII is masked in the audit log but not removed from what is sent to the provider. Implementation: `agentwall/gateway.py`.
 
 ---
 
@@ -59,6 +60,9 @@ To monitor LLM "Thoughts" (API requests), AgentWall provides a protocol-agnostic
 
 ```
 Inbound Call
+     |
+     v
+[Honeytokens]              <- A decoy value you placed: block and lock the session
      |
      v
 [Layer 1: PolicyEngine]   <- YAML rules, glob/regex matching, per-agent RBAC
@@ -73,10 +77,10 @@ Inbound Call
 [Layer 4: Campaign Detect] <- SimHash clustering of attack patterns across sessions
      |
      v
-[Active Defense]           <- Honeytoken check (100% confidence, 0% FPR)
+[Human approval]           <- High-risk tools held until an admin decides
      |
      v
-[Audit Log]                <- HMAC-chained DuckDB write (non-blocking async queue)
+[Audit Log]                <- HMAC-chained write; the decision waits for it
      |
      v
 [Forward to LLM API]
@@ -98,8 +102,8 @@ A real-time React interface that visualizes:
 ## 5. Immutable Telemetry Pipeline
 
 - **DuckDB Backend**: High-performance embedded analytical database. Ideal for event-heavy workloads with complex aggregation queries (MITRE heatmaps, latency percentiles, session replay).
-- **Asynchronous Write Queue**: Events are written via a non-blocking async queue (`audit/write_queue.py`) to ensure the security core never adds latency to agent execution.
-- **HMAC Chaining**: Each log entry includes `chain_hash = HMAC-SHA256(HMAC_KEY, prev_hash || event_data)`. Any tampering with a past record breaks the chain, detectable via the verification procedure in [VERIFICATION.md](VERIFICATION.md).
+- **Write queue**: one writer takes events from a queue (`audit/write_queue.py`). A decision is returned only after its event is stored, so nothing is permitted without a record.
+- **HMAC Chaining**: Each log entry includes `chain_hash = HMAC-SHA256(key, prev_hash + "\n" + canonical(row))`, where `row` is every stored field and a sequence number. Any tampering with a past record breaks the chain, detectable via the verification procedure in [VERIFICATION.md](VERIFICATION.md).
 - **Key Rotation Support**: The `key_id` column allows cryptographic key rotation without invalidating historical records.
 
 ---

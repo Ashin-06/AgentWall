@@ -20,7 +20,7 @@ class CBState(Enum):
     HALF_OPEN = "half_open"
 
 
-# Default limits - override per-agent in policy.yaml
+# The limits for every agent
 DEFAULT_LIMITS = {
     "calls_per_minute":  500,
     "calls_per_second":  50,

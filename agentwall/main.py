@@ -98,7 +98,7 @@ async def lifespan(app: FastAPI):
     watcher.stop()
     print("AgentWall shut down cleanly")
 
-app = FastAPI(title="AgentWall", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="AgentWall", version="2.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
