@@ -267,7 +267,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     raise ValueError("first message must be auth")
                 if auth_config.require_auth_token(str(msg.get("token", ""))).get("sub") != "admin":
                     raise ValueError("alerts cover every agent: admin sign-in required")
-            except (HTTPException, TimeoutError, ValueError, TypeError, json.JSONDecodeError, WebSocketDisconnect):
+            except (HTTPException, asyncio.TimeoutError, ValueError, TypeError, json.JSONDecodeError, WebSocketDisconnect):
                 await websocket.close(code=4003)
                 return
     active_connections.add(websocket)

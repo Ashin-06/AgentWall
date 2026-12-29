@@ -290,9 +290,9 @@ class SandboxExecutor:
         if os.name != "posix":
             return None
         cfg = self.config
+        resource: Any = importlib.import_module("resource")
 
         def _apply_limits() -> None:
-            resource: Any = importlib.import_module("resource")
             setsid_fn = getattr(os, "setsid", None)
             if callable(setsid_fn):
                 setsid_fn()

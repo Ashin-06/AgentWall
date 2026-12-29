@@ -129,7 +129,7 @@ class LLMInjectionClassifier:
                 r.raise_for_status()
                 raw = r.json()["message"]["content"].strip()
                 return self._parse_json_result(raw, "ollama")
-        except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, RuntimeError, TimeoutError) as e:
+        except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, RuntimeError, asyncio.TimeoutError, TimeoutError) as e:
             # P1 Fix: Mandatory fallback to heuristics if LLM is unreachable
             from agentwall.layer1.normaliser import normalise_text
             from agentwall.layer3._heuristics import heuristic_score

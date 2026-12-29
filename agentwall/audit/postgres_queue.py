@@ -81,10 +81,12 @@ class PostgresWriteQueue:
             try:
                 loop = asyncio.get_running_loop()
                 event_id = await loop.run_in_executor(None, self._sync_write, req.row)
-                req.future.set_result(event_id)
-            except (OSError, RuntimeError, ValueError, TypeError, psycopg2.Error) as exc:
-                logger.error("Postgres audit write failed: %s", exc)
-                req.future.set_exception(exc)
+                if not req.future.done():
+                    req.future.set_result(event_id)
+            except Exception as exc:  # drain worker must never die and deadlock waiters
+                logger.exception("Postgres audit write failed")
+                if not req.future.done():
+                    req.future.set_exception(exc)
             finally:
                 self._queue.task_done()
 

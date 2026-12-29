@@ -133,7 +133,7 @@ class DBWriteQueue:
         while True:
             try:
                 req = await asyncio.wait_for(self._queue.get(), timeout=1.0)
-            except TimeoutError:
+            except asyncio.TimeoutError:
                 continue
             try:
                 loop = asyncio.get_running_loop()
@@ -151,8 +151,8 @@ class DBWriteQueue:
                         }}))
                     except (TypeError, ValueError, RuntimeError) as exc:
                         logger.debug("Alert broadcast callback failed: %s", exc)
-            except (OSError, RuntimeError, ValueError, TypeError, duckdb.Error) as exc:
-                logger.error("Audit write failed: %s", exc)
+            except Exception as exc:  # drain worker must never die and deadlock waiters
+                logger.exception("Audit write failed")
                 if not req.future.done():
                     req.future.set_exception(exc)
             finally:

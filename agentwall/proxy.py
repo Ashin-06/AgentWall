@@ -533,7 +533,7 @@ class AgentWallProxy:
             return {**self._heuristic_guard(call), "degraded": True}
         try:
             res = await self.injection.analyse(call)
-        except (OSError, RuntimeError, ValueError, TypeError, TimeoutError) as e:
+        except (OSError, RuntimeError, ValueError, TypeError, asyncio.TimeoutError, TimeoutError) as e:
             self._record_semantic_failure()
             if high_risk:
                 return {"score": 1.0, "degraded": True,
@@ -576,7 +576,7 @@ class AgentWallProxy:
                     "reason": f"Shadow Detection: {res['reasoning']}", "details": {"injection": res},
                     "mitre_id": "T1566",
                 })
-        except (OSError, RuntimeError, ValueError, TypeError, TimeoutError) as e:
+        except (OSError, RuntimeError, ValueError, TypeError, asyncio.TimeoutError, TimeoutError) as e:
             logger.error("Shadow evaluation failed: %s", e)
 
     async def _finalise(self, call, verdict, reason, details, mitre_id, t_start):
