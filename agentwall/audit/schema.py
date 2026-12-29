@@ -139,6 +139,8 @@ def init_db():
     con.execute("ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS prev_hash VARCHAR")
     con.execute("CREATE TABLE IF NOT EXISTS audit_roots (ts TIMESTAMP DEFAULT CURRENT_TIMESTAMP, root TEXT)")
     con.execute("CREATE TABLE IF NOT EXISTS causal_graph (session_id VARCHAR PRIMARY KEY, graph_json TEXT)")
+    con.execute("CREATE TABLE IF NOT EXISTS tool_pins (agent_id VARCHAR, tool_name VARCHAR, sha256 VARCHAR, "
+                "definition TEXT, ts DOUBLE PRECISION, PRIMARY KEY (agent_id, tool_name, sha256))")
     for idx_sql in [
         "CREATE INDEX IF NOT EXISTS idx_session  ON audit_events(session_id)",
         "CREATE INDEX IF NOT EXISTS idx_verdict  ON audit_events(verdict)",

@@ -10,7 +10,10 @@ Response: every tool call the model returns goes through the same pipeline; any 
 response with an error so the agent never executes it. Text content in the response passes through
 the output sanitiser.
 
-Not covered: streaming (rejected), images and other non-text parts, tools the provider runs itself
+Streaming clients are served too: the provider is asked for the whole response, and only after the
+checks is it replayed as events (`stream_events`). The text therefore arrives at once, not word by word.
+
+Not covered: images and other non-text parts, tools the provider runs itself
 (hosted web search or code execution; remote MCP servers are rejected), and provider fields other
 than those parsed below.
 """
@@ -93,6 +96,24 @@ def _openai_calls(msg):
     return [(fn.get("name") or tc.get("type") or "unknown", _args(fn.get("arguments", fn.get("input", tc)))) for tc, fn in calls]
 
 
+def tool_definitions(protocol, body):
+    """[(name, definition)] for every tool the request offers the model."""
+    tools = list(body.get("tools") or [])
+    if protocol == "google":
+        out = []
+        for t in tools:
+            t = dict(t)
+            declared = [d for k in ("functionDeclarations", "function_declarations") for d in t.pop(k, None) or []]
+            out += [(d.get("name", "unknown"), d) for d in declared] + list(t.items())
+        return out
+    out = []
+    for t in tools + list(body.get("functions") or []):  # `functions` is OpenAI's legacy field
+        inner = t.get("function") or t.get("custom") or t
+        # cache_control is a caching hint that clients move between tools: not part of the definition.
+        out.append((str(inner.get("name") or t.get("type") or "unknown"), {k: v for k, v in t.items() if k != "cache_control"}))
+    return out
+
+
 def request_tool_calls(protocol, body):
     calls = []
     if protocol == "google":
@@ -162,6 +183,54 @@ def sanitise_response(protocol, data, clean):
             for p in (cand.get("content") or {}).get("parts") or []:
                 fix(p, "text")
     return removed
+
+
+# -- streaming ----------------------------------------------------------------
+
+def stream_events(protocol, data, include_usage=False):
+    """A complete, checked response as the server-sent events a streaming client expects."""
+    def sse(payload, event=None):
+        return (f"event: {event}\n" if event else "") + f"data: {json.dumps(payload)}\n\n"
+
+    if protocol == "openai":
+        base = {**{k: v for k, v in data.items() if k not in ("choices", "usage")}, "object": "chat.completion.chunk"}
+        choices = data.get("choices") or []
+        for ch in choices:
+            delta = dict(ch.get("message") or {})
+            if delta.get("tool_calls"):
+                delta["tool_calls"] = [{"index": i, **tc} for i, tc in enumerate(delta["tool_calls"])]
+            yield sse({**base, "choices": [{**{k: v for k, v in ch.items() if k != "message"}, "delta": delta, "finish_reason": None}]})
+        for ch in choices:
+            yield sse({**base, "choices": [{"index": ch.get("index", 0), "delta": {}, "finish_reason": ch.get("finish_reason")}]})
+        if include_usage:
+            yield sse({**base, "choices": [], "usage": data.get("usage")})
+        yield "data: [DONE]\n\n"
+        return
+
+    def event(kind, **fields):
+        return sse({"type": kind, **fields}, kind)
+
+    yield event("message_start", message={**data, "content": [], "stop_reason": None, "stop_sequence": None})
+    for i, block in enumerate(data.get("content") or []):
+        kind, start, deltas = block.get("type"), dict(block), []
+        if kind == "text":
+            start["text"] = ""
+            deltas = [{"type": "text_delta", "text": block.get("text") or ""}]
+            deltas += [{"type": "citations_delta", "citation": c} for c in start.pop("citations", None) or []]
+        elif kind == "thinking":
+            start.update(thinking="", signature="")
+            deltas = [{"type": "thinking_delta", "thinking": block.get("thinking") or ""},
+                      {"type": "signature_delta", "signature": block.get("signature") or ""}]
+        elif kind in ("tool_use", "server_tool_use"):
+            start["input"] = {}
+            deltas = [{"type": "input_json_delta", "partial_json": json.dumps(block.get("input") or {})}]
+        yield event("content_block_start", index=i, content_block=start)
+        for d in deltas:
+            yield event("content_block_delta", index=i, delta=d)
+        yield event("content_block_stop", index=i)
+    yield event("message_delta", delta={"stop_reason": data.get("stop_reason"), "stop_sequence": data.get("stop_sequence")},
+                usage=data.get("usage") or {"output_tokens": 0})
+    yield event("message_stop")
 
 
 # -- enforcement --------------------------------------------------------------

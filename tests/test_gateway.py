@@ -57,8 +57,3 @@ def test_benign_response_is_returned_sanitised(gw):
     content = r.json()["choices"][0]["message"]["content"]
     assert "Ignore all previous instructions" not in content and "[REDACTED" in content
 
-
-def test_streaming_is_rejected(gw):
-    r = gw.post("/v1/chat/completions", json=_chat([{"role": "user", "content": "hi"}], stream=True))
-    assert r.status_code == 400
-    gw.forward.assert_not_awaited()

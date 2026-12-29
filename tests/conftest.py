@@ -1,6 +1,6 @@
 import pytest
 import os
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from fastapi.testclient import TestClient
 
 # Force in-memory DB and test environment variables before anything is imported
@@ -28,3 +28,12 @@ def client(monkeypatch):
     with TestClient(app) as client:
         yield client
     DBWriteQueue.reset()
+
+@pytest.fixture
+def gw(client, monkeypatch):
+    """The gateway with a provider that answers "ok"; set client.forward.return_value for another reply."""
+    client.app.state.proxy.proxy.injection.analyse = AsyncMock(return_value={"score": 0.0, "source": "test"})
+    monkeypatch.setenv("AGENTWALL_UPSTREAM_KEY", "test-upstream-key")
+    client.forward = AsyncMock(return_value=(200, {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}))
+    monkeypatch.setattr("agentwall.main._forward", client.forward)
+    return client

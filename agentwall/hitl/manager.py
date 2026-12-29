@@ -98,13 +98,14 @@ class HITLManager:
         reason = f"Tool '{tool_name}' requires human approval ({', '.join(sorted(classes)) or 'listed in AGENTWALL_HITL_TOOLS'})."
         return {"requires_hitl": True, "token": self.request(call, reason), "reason": reason}
 
-    def request(self, call: dict, reason: str = "") -> str:
-        """Hold this exact call (session, agent, tool, arguments) for an admin; returns the one-time token."""
+    def request(self, call: dict, reason: str = "", kind: str = "call") -> str:
+        """Hold this exact call (session, agent, tool, arguments) for an admin; returns the one-time token.
+        kind "tool_definitions" marks changed tool definitions, which approval stores as trusted."""
         token = str(uuid.uuid4())
         self._put(token, {
             "token": token, "session_id": call.get("session_id"), "agent_id": call.get("agent_id"),
             "tool_name": str(call.get("tool_name", "")), "arguments": call.get("arguments"),
-            "fingerprint": fingerprint(call), "reason": reason, "ts": time.time(), "status": "PENDING",
+            "fingerprint": fingerprint(call), "reason": reason, "kind": kind, "ts": time.time(), "status": "PENDING",
         })
         return token
 
@@ -114,6 +115,12 @@ class HITLManager:
         entry = self._get(token)
         if entry:
             self._put(token, {**entry, "held": {"request": request_sha, "response": response, "approved": sorted(approved)}})
+
+    def approved_tools(self, token: str):
+        """(agent_id, definitions) when `token` is an approved tool-definition change, else None."""
+        entry = self._get(token) or {}
+        if entry.get("kind") == "tool_definitions" and entry["status"] == "APPROVED":
+            return entry["agent_id"], entry["arguments"]
 
     def call_sha(self, token: str):
         return (self._get(token) or {}).get("fingerprint")

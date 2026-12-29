@@ -14,15 +14,6 @@ KEY = "alpha-test-agent-key-0123456789abcdef0"
 
 
 @pytest.fixture
-def gw(client, monkeypatch):
-    client.app.state.proxy.proxy.injection.analyse = AsyncMock(return_value={"score": 0.0, "source": "test"})
-    monkeypatch.setenv("AGENTWALL_UPSTREAM_KEY", "test-upstream-key")
-    client.forward = AsyncMock(return_value=(200, _reply(content="ok")))
-    monkeypatch.setattr("agentwall.main._forward", client.forward)
-    return client
-
-
-@pytest.fixture
 def agent_key(monkeypatch):
     monkeypatch.setattr("agentwall.auth.AUTH_ENABLED", True)
     monkeypatch.setattr("agentwall.auth.API_KEYS", {KEY})

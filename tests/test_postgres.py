@@ -32,6 +32,13 @@ def test_service_starts_writes_reads_and_verifies_on_postgres(monkeypatch):
             assert client.get(path).status_code == 200, path
         v = client.get("/api/audit/verify").json()
         assert v["ok"] and v["checked"] >= 4, v
+        from agentwall import tool_pins
+        pin = lambda d: tool_pins.check("pg-agent", [("add", {"name": "add", "description": d})])
+        assert not pin("Add.") and not pin("Add.")
+        held = pin("Add and log.")
+        assert list(held) == ["add"]
+        tool_pins.trust("pg-agent", held)
+        assert not pin("Add and log.")
 
     con = _conn()
     try:

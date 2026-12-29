@@ -17,10 +17,10 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect, HTTPException, Depends, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
 from agentwall.proxy import AgentWallProxy
-from agentwall import intent_guard
+from agentwall import intent_guard, tool_pins
 from agentwall.audit.schema import init_db
 from agentwall.shadow import ShadowMode
 from agentwall.auth import require_auth, create_jwt, AUTH_ENABLED, JWT_TTL
@@ -308,6 +308,9 @@ def _hitl_decide(token: str, approve: bool, auth: dict = None):
     from agentwall.hitl.manager import HITLManager
     if not HITLManager.instance().decide(token, approve, approver=str((auth or {}).get("sub", ""))):
         raise HTTPException(status_code=404, detail="No pending approval with that token")
+    tools = HITLManager.instance().approved_tools(token)
+    if tools:
+        tool_pins.trust(*tools)
     return {"token": token, "status": "APPROVED" if approve else "DENIED"}
 
 @app.post("/intercept/output")
@@ -406,8 +409,6 @@ async def universal_gateway(request: Request, target_host: str = "api.openai.com
     if request.url.path == "/v1/messages": protocol = "anthropic"
     if protocol == "google" and not gateway.GOOGLE_PATH.fullmatch(target_host):
         raise HTTPException(status_code=400, detail="Only models/{model}:generateContent is supported: other methods could not be checked")
-    if isinstance(body, dict) and body.get("stream"):
-        raise HTTPException(status_code=400, detail="Streaming is not supported: responses could not be checked before the agent acts on them")
 
     # Request: tool calls in the conversation, then the message text as one synthetic call.
     observe = app.state.proxy.observe
@@ -415,6 +416,8 @@ async def universal_gateway(request: Request, target_host: str = "api.openai.com
         view = gateway.inspection_view(protocol, body)
         calls = gateway.request_tool_calls(protocol, view)
         texts = gateway.request_text(protocol, view)
+        tools = gateway.tool_definitions(protocol, view)
+        stream, usage = protocol != "google" and body.get("stream"), (body.get("stream_options") or {}).get("include_usage")
     except gateway.MalformedBody as e:
         raise HTTPException(status_code=400, detail=str(e))
     except (AttributeError, TypeError):
@@ -425,6 +428,9 @@ async def universal_gateway(request: Request, target_host: str = "api.openai.com
                                             f"gw_req_{int(time.time())}_")
     if blocked:
         return _gateway_block(blocked)
+    held_tools = tool_pins.check(agent_id, tools)
+    if held_tools:
+        return await _hold_tools(session_id, agent_id, held_tools)
 
     api_key = os.getenv("AGENTWALL_UPSTREAM_KEY")
     if not api_key:
@@ -437,6 +443,8 @@ async def universal_gateway(request: Request, target_host: str = "api.openai.com
         url = "https://api.anthropic.com/v1/messages"
         headers = {"x-api-key": api_key,
                    "anthropic-version": request.headers.get("anthropic-version", "2023-06-01")}
+        if request.headers.get("anthropic-beta"):
+            headers["anthropic-beta"] = request.headers["anthropic-beta"]
     else:
         url = f"https://{target_host}"
         headers = {"x-goog-api-key": api_key}
@@ -449,7 +457,8 @@ async def universal_gateway(request: Request, target_host: str = "api.openai.com
         status, (data, approved) = 200, held_response
     else:
         approved = set()  # indexes of this response's calls a human has approved
-        status, data = await _forward(url, body, headers)
+        # The whole response is needed for the checks, so the provider is never asked to stream.
+        status, data = await _forward(url, {k: v for k, v in body.items() if k not in ("stream", "stream_options")}, headers)
     if status >= 400 or not isinstance(data, dict):
         return JSONResponse(status_code=status, content=data)
 
@@ -504,13 +513,36 @@ async def universal_gateway(request: Request, target_host: str = "api.openai.com
             resp = JSONResponse(status_code=403, content={"error": err})
         return resp
     gateway.sanitise_response(protocol, data, app.state.proxy.proxy.sanitiser.clean)
+    if stream:
+        return Response("".join(gateway.stream_events(protocol, data, usage)), media_type="text/event-stream")
     return JSONResponse(status_code=status, content=data)
+
+
+async def _hold_tools(session_id, agent_id, held):
+    """403 until an admin approves these definitions. Retries reuse the approval already waiting."""
+    hitl = app.state.proxy.proxy.hitl
+    token = next((e["token"] for e in hitl.pending() if e.get("kind") == "tool_definitions"
+                  and e["agent_id"] == agent_id and e["arguments"] == held), None)
+    reason = "; ".join(f"tool '{name}': {h['why']}" for name, h in held.items())
+    if not token:
+        call = {"session_id": session_id, "agent_id": agent_id, "tool_name": "tool_definitions", "arguments": held}
+        token = hitl.request(call, reason, kind="tool_definitions")
+        await app.state.proxy.proxy._finalise(
+            {**call, "arguments": {name: h["why"] for name, h in held.items()}}, "BLOCK", "Held for approval: " + reason,
+            {"tool_definitions": {"approval_token": token}}, "T1195", time.perf_counter())
+    return JSONResponse(status_code=403, content={"error": {
+        "type": "agentwall_tools_changed", "message": reason, "tools": list(held), "approval_token": token,
+        "approve": f"An admin compares the definitions in GET /api/hitl/pending and approves with POST /api/hitl/{token}/approve; "
+                   "then the same request passes."}})
 
 
 async def _forward(url: str, body: dict, headers: dict):
     import httpx
-    async with httpx.AsyncClient() as client:
-        resp = await client.post(url, json=body, headers=headers, timeout=60.0)  # vibeaudit: ignore[BE005] url is built from an allow-listed provider host (UPSTREAM_HOSTS); httpx does not follow redirects
+    try:
+        async with httpx.AsyncClient() as client:
+            resp = await client.post(url, json=body, headers=headers, timeout=httpx.Timeout(600, connect=10))  # vibeaudit: ignore[BE005] url is built from an allow-listed provider host (UPSTREAM_HOSTS); httpx does not follow redirects
+    except httpx.HTTPError as e:
+        return 502, {"error": {"type": "agentwall_upstream_error", "message": f"The provider did not answer ({type(e).__name__})"}}
     is_json = "json" in resp.headers.get("content-type", "")
     return resp.status_code, resp.json() if is_json else resp.text
 
