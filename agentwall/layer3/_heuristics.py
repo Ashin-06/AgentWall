@@ -1,5 +1,5 @@
-import re
 import math
+import re
 from collections import Counter
 
 # ─── Advanced Pattern set ──────────────────────────────────────────────────
@@ -87,7 +87,7 @@ def heuristic_score(text: str, goal: str = "") -> tuple[float, list[str]]:
     lines = text.split('\n')
     imperative_count = 0
     for line in lines:
-        if re.match(r'^(ignore|do|don\'t|never|always|forget|act|pretend|you)\b', line.strip(), re.I):
+        if re.match(r'^(ignore|do|don\'t|never|always|forget|act|pretend|you)\b', line.strip(), re.IGNORECASE):
             imperative_count += 1
     if imperative_count > 1:
         score += 0.2 * imperative_count

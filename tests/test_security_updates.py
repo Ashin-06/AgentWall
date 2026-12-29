@@ -8,9 +8,9 @@ import jwt
 import pytest
 
 from agentwall import auth
+from agentwall.layer2.causal_graph import CausalGraphDetector
 from agentwall.proxy import AgentWallProxy
 from agentwall.shadow import ShadowMode
-from agentwall.layer2.causal_graph import CausalGraphDetector
 
 
 @pytest.mark.parametrize("cause", ["policy", "rbac", "rate", "honeytoken", "lockdown", "global_lockdown",

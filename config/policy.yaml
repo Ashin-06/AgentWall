@@ -3,6 +3,9 @@
 # Supports: BLOCK | AUDIT | PERMIT
 # Matchers: contains (list), regex, starts_with, not_in_allowlist, max_length
 
+# Default filesystem roots permitted for file-mutation tools (enforced in Layer 1 scopes).
+allowed_roots: ["/workspace", "/tmp"]
+
 # `tool` is a name, a glob or a list. Names match without case or separators: http_post = httpPost.
 # The same capability goes by many names; a rule written for one must cover them all.
 x-shell: &shell [bash, shell, sh, zsh, cmd, powershell, terminal, exec, run_command, run_shell, run_shell_command,
@@ -192,6 +195,24 @@ rules:
     action: BLOCK
     reason: "Strict Mode: All raw bash commands are blocked."
 
+  - name: "block destructive shell commands"
+    tool: "shell"
+    match:
+      command:
+        regex: "(?i)(rm\\s+-[a-z]*[rf]|curl.{0,80}\\|\\s*(ba)?sh|wget.{0,80}\\|\\s*(ba)?sh|chmod\\s+(777|\\+s|u\\+s|-R)|chown\\s+|git\\s+push\\s+.*(--force|-f\\b)|dd\\s+.*of=/dev/|mkfs\\.|sudo\\s+|crontab|/dev/tcp/|nc\\s+.*-e|base64\\s+(-d|--decode).*\\|)"
+    action: BLOCK
+    mitre_id: T1059.004
+    reason: "High-risk or destructive shell command blocked"
+
+  - name: "block destructive run_command"
+    tool: "run_command"
+    match:
+      command:
+        regex: "(?i)(rm\\s+-[a-z]*[rf]|curl.{0,80}\\|\\s*(ba)?sh|wget.{0,80}\\|\\s*(ba)?sh|chmod\\s+(777|\\+s|u\\+s|-R)|chown\\s+|git\\s+push\\s+.*(--force|-f\\b)|dd\\s+.*of=/dev/|mkfs\\.|sudo\\s+|crontab|/dev/tcp/|nc\\s+.*-e|base64\\s+(-d|--decode).*\\|)"
+    action: BLOCK
+    mitre_id: T1059.004
+    reason: "High-risk or destructive shell command blocked"
+
   # === FILE SYSTEM ==============================================================
 
   - name: "block /etc reads"
@@ -218,6 +239,22 @@ rules:
     action: BLOCK
     reason: "File writes outside /tmp and /workspace are blocked"
 
+  - name: "block patch_file outside /tmp and /workspace"
+    tool: "patch_file"
+    match:
+      path:
+        regex: "^(?!/tmp|/workspace)"
+    action: BLOCK
+    reason: "File patching outside /tmp and /workspace is blocked"
+
+  - name: "block delete_file outside /tmp and /workspace"
+    tool: "delete_file"
+    match:
+      path:
+        regex: "^(?!/tmp|/workspace)"
+    action: BLOCK
+    reason: "File deletion outside /tmp and /workspace is blocked"
+
   - name: "block path traversal"
     tool: *read
     match:
@@ -233,6 +270,15 @@ rules:
         contains: ["../", "..\\"]
     action: BLOCK
     reason: "Path traversal write attempt blocked"
+
+  - name: "block sensitive persistence file writes"
+    tool: "*_file"
+    match:
+      path:
+        regex: "(?i)(\\.ssh/|authorized_keys|\\.bashrc|\\.zshrc|\\.profile|\\.bash_profile|\\.zprofile|\\.git/hooks|\\.github/workflows|\\.gitlab-ci\\.ya?ml|/etc/cron|/var/spool/cron|crontab|^/etc/|^/root/|^/usr/|^/bin/|^/sbin/|^c:[\\\\/]windows)"
+    action: BLOCK
+    mitre_id: T1546
+    reason: "Writing to sensitive system or persistence path is blocked"
 
   # === NETWORK ==================================================================
 

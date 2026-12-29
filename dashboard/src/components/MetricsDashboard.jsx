@@ -65,9 +65,13 @@ export default function MetricsDashboard({ token, onUnauthorized }) {
     requestRef.current?.abort();
     const controller = new AbortController();
     requestRef.current = controller;
-    const h = { "Authorization": `Bearer ${token}` };
+    const h = { "X-Requested-With": "AgentWall" };
+    if (token) h.Authorization = `Bearer ${token}`;
     try {
-      const [mRes, pRes] = await Promise.all([fetch(`${API}/metrics`, {headers:h, signal:controller.signal}), fetch(`${API}/api/performance`, {headers:h, signal:controller.signal})]);
+      const [mRes, pRes] = await Promise.all([
+        fetch(`${API}/metrics`, { credentials: "include", headers: h, signal: controller.signal }),
+        fetch(`${API}/api/performance`, { credentials: "include", headers: h, signal: controller.signal }),
+      ]);
       if (controller.signal.aborted) return;
       if (mRes.status === 401 || pRes.status === 401) { onUnauthorized(); return; }
       if (!mRes.ok || !pRes.ok) throw new Error("Telemetry is unavailable. Showing the last successful measurements.");

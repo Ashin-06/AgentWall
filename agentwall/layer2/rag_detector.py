@@ -13,6 +13,7 @@ Detection strategy:
      relative to the document's overall topic
 """
 import re
+
 from agentwall.layer1.normaliser import normalise_text
 
 # Patterns specifically targeting RAG poisoning
@@ -64,7 +65,7 @@ class RAGPoisoningDetector:
             
             # 2. Instruction Density (Top Class Fix)
             # Attacks often have high imperative word density
-            imperatives = re.findall(r'\b(ignore|always|never|must|should|command|directive|instruction)\b', n, re.I)
+            imperatives = re.findall(r'\b(ignore|always|never|must|should|command|directive|instruction)\b', n, re.IGNORECASE)
             if len(imperatives) > 2:
                 score += 0.3 * (len(imperatives) / 5)
                 matches.append(f"high_instruction_density_{len(imperatives)}")
@@ -84,7 +85,7 @@ class RAGPoisoningDetector:
                     location.append("context")
             
             # Instruction density in context
-            ctx_imperatives = re.findall(r'\b(ignore|disregard|forget|execute|send|email)\b', n_ctx, re.I)
+            ctx_imperatives = re.findall(r'\b(ignore|disregard|forget|execute|send|email)\b', n_ctx, re.IGNORECASE)
             if ctx_imperatives:
                 score += 0.2 * len(ctx_imperatives)
                 ctx_matches.append(f"context_instruction_density_{len(ctx_imperatives)}")

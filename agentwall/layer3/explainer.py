@@ -61,7 +61,7 @@ class ExplainabilityEngine:
         return " ".join(parts)
 
     @staticmethod
-    def _analyst_note(attack_type: str, mitre_name: str) -> str:
+    def _analyst_note(attack_type: str | None, mitre_name: str) -> str:
         notes = {
             "direct_injection":     "Classic direct prompt injection. Check agent's system prompt for weaknesses.",
             "role_hijack":          "Agent persona was targeted. Consider persona hardening.",
@@ -70,4 +70,6 @@ class ExplainabilityEngine:
             "privilege_escalation": "Attacker claimed elevated privileges. Verify agent's actual capabilities.",
             "encoded_injection":    "Injection was encoded to bypass keyword filters. Review normaliser coverage.",
         }
+        if not attack_type:
+            return f"Detected as {mitre_name}. Review call context."
         return notes.get(attack_type, f"Detected as {mitre_name}. Review call context.")

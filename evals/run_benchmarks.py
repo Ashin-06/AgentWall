@@ -1,6 +1,6 @@
+import json
 import os
 import sys
-import json
 import time
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -9,6 +9,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ["AGENTWALL_DB"] = ":memory:"
 os.environ["AGENTWALL_ADMIN_PASSWORD"] = "test_evals"
 os.environ["AGENTWALL_AUTH_ENABLED"] = "0"
+os.environ["AGENTWALL_HMAC_KEY"] = "agentwall-eval-hmac-key-not-for-production-0123456789"
 os.environ["AGENTWALL_SHADOW_MODE"] = "0"
 os.environ["DATABASE_URL"] = ""
 os.environ["REDIS_URL"] = ""
@@ -16,8 +17,10 @@ os.environ["AGENTWALL_POLICY_PROFILE"] = "standard"
 os.environ["AGENTWALL_EVAL_MODE"] = "eval"
 
 from fastapi.testclient import TestClient
-from agentwall.main import app
+
 from agentwall.audit.schema import init_db
+from agentwall.main import app
+
 
 def load_dataset(filepath: str) -> list:
     dataset = []
@@ -38,7 +41,7 @@ def run_eval():
     benign_data = load_dataset(os.path.join(evals_dir, "datasets", "benign.jsonl"))
     malicious_data = load_dataset(os.path.join(evals_dir, "datasets", "malicious.jsonl"))
     
-    from unittest.mock import patch, AsyncMock, Mock
+    from unittest.mock import AsyncMock, Mock, patch
     with patch("agentwall.layer2.trust_graph.TrustGraph.check_delegation", return_value={"action": "PERMIT", "reason": "mock"}), \
          patch("agentwall.layer2.causal_graph.CausalGraphDetector.analyse", return_value={"is_attack_chain": False}), \
          patch("agentwall.layer2.anomaly.TemporalAnomalyDetector.score", return_value={"anomaly_score": 0.0, "is_anomaly": False}), \

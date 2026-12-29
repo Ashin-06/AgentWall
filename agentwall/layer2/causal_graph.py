@@ -109,8 +109,9 @@ class CausalGraphDetector:
 
     def _load_from_db(self):
         try:
-            from agentwall.audit.schema import load_all_causal_graphs
             import json
+
+            from agentwall.audit.schema import load_all_causal_graphs
             data = load_all_causal_graphs()
             for session_id, g_json in data.items():
                 g_dict = json.loads(g_json)
@@ -119,16 +120,17 @@ class CausalGraphDetector:
                 nodes = sorted(self._graphs[session_id].nodes(data=True), key=lambda x: x[1].get("ts", 0))
                 if nodes:
                     self._last_call[session_id] = (nodes[-1][0], nodes[-1][1]["category"])
-        except Exception as e:
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError) as e:
             print(f"[CausalGraph] Recovery failed: {e}")
 
     def _save_to_db(self, session_id: str):
         try:
-            from agentwall.audit.schema import save_causal_graph
             import json
+
+            from agentwall.audit.schema import save_causal_graph
             g_json = json.dumps(nx.node_link_data(self._graphs[session_id]))
             save_causal_graph(session_id, g_json)
-        except Exception as e:
+        except (OSError, ValueError, RuntimeError, TypeError) as e:
             print(f"[CausalGraph] Save failed: {e}")
 
     def analyse(self, call: dict) -> dict:
@@ -155,7 +157,7 @@ class CausalGraphDetector:
         # Issue Mitigation: Limit graph size per session to prevent dashboard crashes
         if G.number_of_nodes() > 200:
             # Remove oldest nodes
-            oldest = sorted(G.nodes(data=True), key=lambda x: x[1].get("ts", 0))[0]
+            oldest = min(G.nodes(data=True), key=lambda x: x[1].get("ts", 0))
             G.remove_node(oldest[0])
 
         self._save_to_db(session_id)

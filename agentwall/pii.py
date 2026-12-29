@@ -13,8 +13,8 @@ Covers:
   - AWS/GCP/Anthropic API keys
   - Passwords in common patterns (password=, api_key=, etc.)
 """
-import re
 import os
+import re
 from dataclasses import dataclass
 from typing import Any
 

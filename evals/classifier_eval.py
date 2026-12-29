@@ -19,11 +19,12 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "evals"))
 
-from ml_eval import DATA, RESULTS, metrics, to_call  # noqa: E402
-from agentwall.layer1.normaliser import normalise_text  # noqa: E402
-from agentwall.layer3._heuristics import heuristic_score  # noqa: E402
-from agentwall.layer3.classifier import BLOCK_SCORE, InjectionClassifier, combine, to_score  # noqa: E402
-from agentwall.layer3.injection import LLMInjectionClassifier  # noqa: E402
+from ml_eval import DATA, RESULTS, metrics, to_call
+
+from agentwall.layer1.normaliser import normalise_text
+from agentwall.layer3._heuristics import heuristic_score
+from agentwall.layer3.classifier import BLOCK_SCORE, InjectionClassifier, combine, to_score
+from agentwall.layer3.injection import LLMInjectionClassifier
 
 MODELS = ("llama3.2_3b", "llama3.1_latest")
 

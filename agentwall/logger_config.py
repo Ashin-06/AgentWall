@@ -7,8 +7,8 @@ Set LOG_FORMAT=json (default) or LOG_FORMAT=text for local dev.
 import json
 import logging
 import os
-import time
 import sys
+import time
 
 
 class JSONFormatter(logging.Formatter):

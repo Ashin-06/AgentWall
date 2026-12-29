@@ -63,6 +63,7 @@ def test_only_admin_can_decide(hitl_client, monkeypatch):
 def test_concurrent_decisions_have_one_winner():
     """AW-07: two admins deciding at once cannot overwrite each other; the record keeps who decided."""
     import threading
+
     from agentwall.hitl.manager import HITLManager
     m = HITLManager()
     token = m.request({"session_id": "s", "agent_id": "a", "tool_name": "send_payment", "arguments": {"to": 1}}, "r")

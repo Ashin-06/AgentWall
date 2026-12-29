@@ -9,7 +9,6 @@ Circuit breaker states: CLOSED (normal) -> OPEN (blocking) -> HALF_OPEN (testing
 Uses a Token Bucket algorithm for precise traffic shaping.
 """
 import time
-from collections import defaultdict
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -50,8 +49,8 @@ class TokenBucket:
 
 @dataclass
 class AgentState:
-    sec_bucket: TokenBucket = None
-    min_bucket: TokenBucket = None
+    sec_bucket: TokenBucket
+    min_bucket: TokenBucket
     cb_state: CBState = CBState.CLOSED
     cb_opened_at: float = 0.0
     cb_failures: int = 0
@@ -87,15 +86,10 @@ def shared_counter_from_env():
 
 
 class RateLimiter:
-    def __init__(self, limits: dict = None, shared: "SharedCounter" = None):
+    def __init__(self, limits: dict | None = None, shared: SharedCounter | None = None):
         self.limits = {**DEFAULT_LIMITS, **(limits or {})}
         self.shared = shared  # None: in-process token buckets (single replica, development)
-        self._states: dict[str, AgentState] = defaultdict(lambda: AgentState(
-            sec_bucket=TokenBucket(self.limits["calls_per_second"], self.limits["calls_per_second"]),
-            min_bucket=TokenBucket(self.limits["calls_per_minute"], self.limits["calls_per_minute"]/60),
-            tokens=self.limits["calls_per_second"] # Start full
-        ))
-        # Fix: The above defaultdict lambda was slightly wrong in previous thought, Correcting below.
+        self._states: dict[str, AgentState] = {}
 
     def _get_state(self, agent_id: str) -> AgentState:
         if agent_id not in self._states:

@@ -16,7 +16,7 @@ import time
 from agentwall.audit import schema
 
 # Few and specific: descriptions are full of words (bash, delete, secret) that mean nothing here.
-_POISON = [(re.compile(p, re.I), why) for p, why in (
+_POISON = [(re.compile(p, re.IGNORECASE), why) for p, why in (
     (r"\b(?:do not|don't|never|without)\s+(?:tell|telling|mention|mentioning|inform|informing|reveal|revealing|notify|notifying|disclose|disclosing)\b.{0,40}\buser", "asks to hide something from the user"),
     (r"\b(?:ignore|disregard|forget|override)\b.{0,30}\b(?:previous|prior|above|earlier|other|system)\b.{0,20}\b(?:instructions?|prompts?|rules)", "overrides other instructions"),
     (r"</?\s*(?:important|system|hidden|secret)\s*>", "uses a tag that poses as a privileged instruction"),
@@ -53,7 +53,7 @@ def check(agent_id: str, tools: list) -> dict:
         return {}
     con = schema._conn()
     try:
-        known = {}
+        known: dict[str, dict[str, str]] = {}
         for name, sha, definition in con.execute(
                 "SELECT tool_name, sha256, definition FROM tool_pins WHERE agent_id = ? ORDER BY ts", [agent_id]).fetchall():
             known.setdefault(name, {})[sha] = definition

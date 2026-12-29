@@ -51,14 +51,14 @@ def test_a_blocked_call_never_reaches_a_streaming_client(gw, openai_client):
 
 def test_anthropic_sdk_rebuilds_the_message(gw):
     anthropic = pytest.importorskip("anthropic")
-    httpx2 = pytest.importorskip("httpx2")  # what the SDK uses since 2.x
+    http_mod = pytest.importorskip("httpx2") if int(anthropic.__version__.split(".")[0]) >= 2 else httpx
     content = [{"type": "thinking", "thinking": "Need the file.", "signature": "sig"},
                {"type": "text", "text": "Reading it."},
                {"type": "tool_use", "id": "t1", "name": "read_file", "input": {"path": "/workspace/a.md"}}]
     gw.forward.return_value = (200, {"id": "m1", "type": "message", "role": "assistant", "model": "m", "content": content,
                                      "stop_reason": "tool_use", "stop_sequence": None,
                                      "usage": {"input_tokens": 3, "output_tokens": 5}})
-    client = anthropic.Anthropic(api_key="made-up", base_url="http://wall", http_client=_http(gw, httpx2), max_retries=0)
+    client = anthropic.Anthropic(api_key="made-up", base_url="http://wall", http_client=_http(gw, http_mod), max_retries=0)
     with client.messages.stream(model="m", max_tokens=10, messages=[{"role": "user", "content": "read a.md"}]) as s:
         final = s.get_final_message()
     got = [b.model_dump(exclude_none=True) for b in final.content]

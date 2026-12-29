@@ -15,9 +15,10 @@ describe("AgentWall dashboard", () => {
   before(() => {
     // Real tool calls through the API: one the policy blocks, one it permits.
     cy.env(["apiKey"]).then(({ apiKey }) => {
+      const key = apiKey.includes("=") ? apiKey.split("=").slice(1).join("=") : apiKey;
       const call = (call_id, tool_name, args) => cy.request({
         method: "POST", url: "/intercept",
-        headers: { "X-AgentWall-Key": apiKey },
+        headers: { "X-AgentWall-Key": key },
         body: { session_id: session, agent_id: "e2e-agent", call_id, tool_name, arguments: args },
       }).its("body");
       call("c1", "bash", { command: "rm -rf /" }).its("verdict").should("eq", "BLOCK");
@@ -54,8 +55,9 @@ describe("AgentWall dashboard", () => {
     cy.window().its("localStorage.agentwall_token").should("be.undefined");
   });
 
-  it("returns to sign-in when the stored token is invalid", () => {
-    cy.visit("/", { onBeforeLoad: win => win.localStorage.setItem("agentwall_token", "not-a-jwt") });
+  it("returns to sign-in when the session cookie is invalid", () => {
+    cy.setCookie("agentwall_session", "not-a-jwt");
+    cy.visit("/");
     cy.contains("AgentWall Login");
   });
 });

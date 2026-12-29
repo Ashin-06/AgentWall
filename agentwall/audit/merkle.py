@@ -124,7 +124,7 @@ class MerkleAuditLog:
             stored_root = row[0]
             is_valid = (current_root == stored_root)
             return is_valid, current_root
-        except Exception:
+        except (duckdb.Error, OSError, RuntimeError):
             # Table might not exist - also unverified
             return False, "LOG_SCHEMA_UNINITIALIZED"
         finally:

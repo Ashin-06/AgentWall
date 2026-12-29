@@ -1,21 +1,24 @@
+from __future__ import annotations
+
 import asyncio
+import logging
+import os
 import time
 import uuid
-import os
-from typing import Optional
 
-# Heavy imports moved to lazy properties below
-from agentwall.pii import mask_call_arguments
 from agentwall.audit.logger import AuditLogger
+from agentwall.pii import mask_call_arguments
+
+logger = logging.getLogger("agentwall.proxy")
 
 BLOCK   = "BLOCK"
 AUDIT   = "AUDIT"
 PERMIT  = "PERMIT"
-SANITISE= "SANITISE"
+SANITISE = "SANITISE"
 
 
 class AgentWallProxy:
-    def __init__(self, policy_variant: str = None, audit_logger: Optional[AuditLogger] = None, ws_manager=None):
+    def __init__(self, policy_variant: str | None = None, audit_logger: AuditLogger | None = None, ws_manager=None):
         # Issue 7: Use AGENTWALL_POLICY_PROFILE as the primary env var
         self._variant     = policy_variant or os.getenv("AGENTWALL_POLICY_PROFILE", "standard")
         
@@ -32,12 +35,16 @@ class AgentWallProxy:
         self._injection   = None
         self._explainer   = None
         self._rbac        = None
+        self._budgets     = None
         self._honey       = None
         self._alignment   = None
         self._hitl        = None
         self._sandbox     = None
         self._sanitiser   = None
         self._rag         = None
+        self._dataflow    = None
+        self._privilege_graph = None
+        self._schema_registry = None
         self._audit_logger = audit_logger
         
         self._injection_failure_rate = 0.0  # Distributed failure tracker (Circuit Breaker)
@@ -47,7 +54,7 @@ class AgentWallProxy:
         self._system_lockdown_active = False
         self._lockdown_reason = ""
         self.ws          = ws_manager
-        self._local_locked_sessions = set()
+        self._local_locked_sessions: set[str] = set()
 
     @property
     def policy(self):
@@ -59,8 +66,7 @@ class AgentWallProxy:
     @property
     def rate(self):
         if self._rate is None:
-            from agentwall.layer1.rate_limiter import RateLimiter
-            from agentwall.layer1.rate_limiter import shared_counter_from_env
+            from agentwall.layer1.rate_limiter import RateLimiter, shared_counter_from_env
             self._rate = RateLimiter(shared=shared_counter_from_env())
         return self._rate
 
@@ -121,6 +127,13 @@ class AgentWallProxy:
         return self._rbac
 
     @property
+    def budgets(self):
+        if self._budgets is None:
+            from agentwall.budgets import AgentBudgetManager
+            self._budgets = AgentBudgetManager.instance()
+        return self._budgets
+
+    @property
     def honeytoken(self):
         if self._honey is None:
             from agentwall.honey import HoneyTokenDefence
@@ -177,6 +190,53 @@ class AgentWallProxy:
         return self._campaign
 
     @property
+    def dataflow(self):
+        if self._dataflow is None:
+            from agentwall.dataflow import DataFlowFirewall
+            self._dataflow = DataFlowFirewall.instance()
+        return self._dataflow
+
+    @property
+    def privilege_graph(self):
+        if self._privilege_graph is None:
+            from agentwall.privilege_graph import PrivilegeGraph
+            self._privilege_graph = PrivilegeGraph.instance()
+        return self._privilege_graph
+
+    @property
+    def schema_registry(self):
+        if self._schema_registry is None:
+            from agentwall.schema_validator import SchemaRegistry
+            self._schema_registry = SchemaRegistry.instance()
+        return self._schema_registry
+
+    def record_tool_output(
+        self,
+        session_id: str,
+        tool_name: str,
+        output,
+        *,
+        arguments=None,
+        policy: dict | None = None,
+    ):
+        """Record a tool execution output into the transformation-aware data-flow firewall."""
+        from agentwall import intent_guard
+
+        tk = intent_guard.tool_key(tool_name)
+        sources = set((policy or {}).get("secret_sources") or [])
+        is_always = tk in intent_guard._ALWAYS_TAINT_TOOLS
+        is_sec = tk in sources or is_always
+        return self.dataflow.record_tool_output(
+            session_id,
+            tool_name,
+            output,
+            arguments=arguments,
+            policy=policy,
+            is_secret_source=is_sec,
+            is_always_taint=is_always,
+        )
+
+    @property
     def redis(self):
         return self.trust_graph._r if self.trust_graph.redis_url else None
         
@@ -192,8 +252,30 @@ class AgentWallProxy:
             "arguments":  raw_payload.get("arguments", raw_payload.get("input", {})),
             "context":    raw_payload.get("context", ""),
             "caller_agent_id": raw_payload.get("caller_agent_id"), # For Trust Graph
+            "delegation_chain": raw_payload.get("delegation_chain"),
+            "delegated_by": raw_payload.get("delegated_by"),
+            "policy_sha256": raw_payload.get("policy_sha256", ""),
+            "tool_def_sha256": raw_payload.get("tool_def_sha256", ""),
             "timestamp":  raw_payload.get("timestamp", time.time()),
         }
+
+        # -- Layer 0: Tool argument schema validation (strict pre-normalisation) --
+        override_schema = raw_payload.get("tool_schema")
+        if override_schema is not None or self.schema_registry.has_schema(call["tool_name"]):
+            schema_res = self.schema_registry.validate(
+                call["tool_name"],
+                call["arguments"],
+                override_schema=override_schema if isinstance(override_schema, dict) else None,
+            )
+            if not schema_res.valid:
+                return await self._finalise(
+                    call,
+                    BLOCK,
+                    schema_res.reason,
+                    {"schema_validation": schema_res.to_dict()},
+                    "T1059",
+                    t_start,
+                )
 
         # -- Text normalisation (adversarial hardening) ---------------------
         original_name = str(call["tool_name"])
@@ -266,10 +348,69 @@ class AgentWallProxy:
             return {"verdict": PERMIT, "reason": "Already decided when the model made the call.",
                     "tool_name": call["tool_name"], "details": {}}
 
+        # -- Multi-Agent Runtime Privilege Graph Enforcement ------------------
+        if self.privilege_graph.has_agents() or call.get("delegation_chain") or call.get("delegated_by"):
+            delegated_by = call.get("delegated_by") or (
+                call.get("caller_agent_id")
+                if call.get("caller_agent_id") and call.get("caller_agent_id") != call["agent_id"]
+                else None
+            )
+            pg_res = self.privilege_graph.evaluate_call(
+                call["agent_id"],
+                call["tool_name"],
+                delegation_chain=call.get("delegation_chain"),
+                delegated_by=delegated_by,
+                arguments=call.get("arguments") if isinstance(call.get("arguments"), dict) else None,
+            )
+            if not pg_res["allowed"]:
+                await asyncio.to_thread(self.causal.analyse, call)
+                return await self._finalise(
+                    call,
+                    BLOCK,
+                    pg_res["reason"],
+                    {"privilege_graph": pg_res},
+                    "T1078",
+                    t_start,
+                )
+
+        # -- Transformation-Aware Outbound Data-Flow Firewall -----------------
+        from agentwall import intent_guard
+
+        if intent_guard._is_outbound_call(
+            call["tool_name"],
+            call["arguments"] if isinstance(call["arguments"], dict) else {},
+            None,
+        ):
+            flow_hits = self.dataflow.check_session_outbound(
+                call["session_id"],
+                call["tool_name"],
+                call["arguments"] if isinstance(call["arguments"], dict) else {},
+            )
+            if flow_hits:
+                await asyncio.to_thread(self.causal.analyse, call)
+                sources_str = ", ".join(sorted({ev.source_tool for ev in flow_hits}))
+                transforms_str = ", ".join(sorted({ev.transformation for ev in flow_hits}))
+                return await self._finalise(
+                    call,
+                    BLOCK,
+                    (
+                        f"Data-flow violation: '{call['tool_name']}' attempted to exfiltrate "
+                        f"data from {sources_str} (transformation: {transforms_str})"
+                    ),
+                    {"dataflow": {"flow_evidence": [ev.to_dict() for ev in flow_hits]}},
+                    "T1041",
+                    t_start,
+                )
+
+        budget_result = self.budgets.check_and_consume(call)
+        if not budget_result["allowed"]:
+            await asyncio.to_thread(self.causal.analyse, call)
+            return await self._finalise(call, BLOCK, budget_result["reason"], {"budget": budget_result}, "T1498", t_start)
+
         # -- Apply PII Masking ------------------------------------------------
         # Approvals use the unmasked call: masked, two different recipients look the same.
         approval_call = {**call, "tool_name": original_name}
-        call, pii_matches = mask_call_arguments(call)
+        call, _pii_matches = mask_call_arguments(call)
 
         # Record delegation (Issue 2)
         caller_id = call.get("caller_agent_id", call["agent_id"])
@@ -315,12 +456,15 @@ class AgentWallProxy:
         t3_start = time.perf_counter()
         # [CRITICAL SECURITY GATE] High-privilege tools NEVER use shadow mode
         # Expanding to include communication, sensitive data, and system discovery (Audit v3 Fix)
-        is_high_risk = call["tool_name"] in [
-            "bash", "python_repl", "sql_query", "write_file", "delete_file",
-            "send_email", "read_email", "read_calendar_event", "call_subagent",
-            "memory_write", "memory_read", "vector_store", "list_files",
-            "http_post", "http_get" # High risk in some contexts, safer to sync
-        ]
+        is_high_risk = call["tool_name"] in {
+            "bash", "shell", "run_command", "run_shell", "execute_command",
+            "python_repl", "sql_query", "write_file", "edit_file", "create_file",
+            "patch_file", "append_file", "move_file", "copy_file", "delete_file",
+            "send_email", "send_message", "read_email", "read_calendar_event",
+            "call_subagent", "memory_write", "memory_read", "vector_store",
+            "list_files", "http_post", "http_get", "fetch_url", "transfer_money",
+            "share_file",
+        }
         
         # Disable shadow mode entirely during evaluation
         is_eval = os.getenv("AGENTWALL_EVAL_MODE") == "real"
@@ -389,7 +533,7 @@ class AgentWallProxy:
             return {**self._heuristic_guard(call), "degraded": True}
         try:
             res = await self.injection.analyse(call)
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError, asyncio.TimeoutError, TimeoutError) as e:
             self._record_semantic_failure()
             if high_risk:
                 return {"score": 1.0, "degraded": True,
@@ -432,11 +576,14 @@ class AgentWallProxy:
                     "reason": f"Shadow Detection: {res['reasoning']}", "details": {"injection": res},
                     "mitre_id": "T1566",
                 })
-        except Exception as e:
-            print(f"[Proxy] [ERROR] Shadow evaluation failed: {e}")
+        except (OSError, RuntimeError, ValueError, TypeError, asyncio.TimeoutError, TimeoutError) as e:
+            logger.error("Shadow evaluation failed: %s", e)
 
     async def _finalise(self, call, verdict, reason, details, mitre_id, t_start):
         latency_ms = (time.perf_counter() - t_start) * 1000
+        from agentwall.owasp_asi import OWASPASIMapper
+        from agentwall.telemetry import emit_event_telemetry
+
         event = {
             "event_id":   str(uuid.uuid4()),
             "timestamp":  time.time(),
@@ -451,9 +598,29 @@ class AgentWallProxy:
             "latency_ms": latency_ms,
             "details":    details,
         }
-        
+        owasp_asi = OWASPASIMapper().from_event(event)
+        event["owasp_asi"] = owasp_asi
+        if isinstance(details, dict) and owasp_asi and "owasp_asi" not in details:
+            details["owasp_asi"] = owasp_asi
+
         # Log to DB
         await self.audit.log(event)
+
+        # Optional runtime learn-mode trace capture
+        learn_log = os.getenv("AGENTWALL_LEARN_LOG", "").strip()
+        if learn_log:
+            from agentwall.policy_learner import TrafficRecorder
+
+            TrafficRecorder(learn_log).record(
+                call["tool_name"],
+                call.get("arguments"),
+                session_id=call["session_id"],
+                agent_id=call["agent_id"],
+                verdict=verdict,
+            )
+
+        # SIEM & OpenTelemetry export (no-op when unconfigured)
+        emit_event_telemetry(event)
         
         # Wire CampaignDetector (P0 Fix)
         # We ingest EVERY event into the campaign correlateor to find patterns

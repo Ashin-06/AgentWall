@@ -13,7 +13,7 @@ from adapters.transport import check, clean
 
 
 class GuardedClient:
-    def __init__(self, agent_id: str = "my-agent", client=None, session_id: str = None):
+    def __init__(self, agent_id: str = "my-agent", client=None, session_id: str | None = None):
         self._client     = client or anthropic.Anthropic()
         self._agent_id   = agent_id
         self._session_id = session_id or str(uuid.uuid4())

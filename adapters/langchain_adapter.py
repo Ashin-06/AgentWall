@@ -16,7 +16,9 @@ import ast
 import functools
 import uuid
 
-from langchain_core.callbacks import BaseCallbackHandler  # vibeaudit: ignore[QA007] optional integration, not needed by the core proxy
+from langchain_core.callbacks import (
+    BaseCallbackHandler,  # vibeaudit: ignore[QA007] optional integration, not needed by the core proxy
+)
 from langchain_core.tools import BaseTool
 
 from adapters.transport import check, clean
@@ -26,7 +28,7 @@ class AgentWallCallback(BaseCallbackHandler):
     raise_error = True  # LangChain logs and ignores handler errors unless this is set: the tool would still run
     run_inline  = True  # decide before the tool starts, also in async runs
 
-    def __init__(self, session_id: str = None, agent_id: str = "langchain-agent"):
+    def __init__(self, session_id: str | None = None, agent_id: str = "langchain-agent"):
         self.session_id = session_id or str(uuid.uuid4())
         self.agent_id   = agent_id
 
@@ -39,7 +41,7 @@ class AgentWallCallback(BaseCallbackHandler):
         check((serialized or {}).get("name") or kwargs.get("name") or "unknown", inputs, self.session_id, self.agent_id)
 
 
-def guarded_tool(tool: BaseTool, session_id: str = None, agent_id: str = "langchain-agent") -> BaseTool:
+def guarded_tool(tool: BaseTool, session_id: str | None = None, agent_id: str = "langchain-agent") -> BaseTool:
     """Check this tool's calls and clean its text output. Returns the same tool."""
     guard = AgentWallCallback(session_id, agent_id)
     tool.callbacks = [*(tool.callbacks or []), guard]

@@ -19,7 +19,11 @@ PostgreSQL storage, the evaluation suite and anomaly detection, once listed here
 - Process attribution has only been measured in simulation ([ATTRIBUTION.md](ATTRIBUTION.md)).
 
 ## Operation
-- The dashboard has no page for approvals; admins use `GET /api/hitl/pending` and the approve and deny calls.
+- The dashboard has no page for approvals; admins use `GET /api/hitl/pending` and the approve, deny, and revoke calls.
 - `policy.yaml` is read at startup; a change needs a restart.
-- The dashboard keeps its token in `localStorage`; an httpOnly cookie needs CSRF protection first.
 - Kubernetes manifests for several replicas (PostgreSQL and Redis) are not included.
+
+## Package Publishing & Naming
+
+- **PyPI**: Published under `agentwall-runtime` (import path remains `agentwall`) to avoid colliding with an unrelated existing `agentwall` package on PyPI.
+- **npm**: Recommended scoped package name `@ashin06/agentwall` for any future published JS/TS SDK or dashboard package.

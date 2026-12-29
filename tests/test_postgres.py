@@ -10,6 +10,7 @@ pytestmark = pytest.mark.skipif(not PG, reason="needs a PostgreSQL server in AGE
 
 def test_service_starts_writes_reads_and_verifies_on_postgres(monkeypatch):
     from fastapi.testclient import TestClient
+
     from agentwall.audit import chain
     from agentwall.audit.postgres_queue import PostgresWriteQueue
     from agentwall.audit.schema import HMAC_KEY, _conn, init_db

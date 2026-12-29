@@ -267,6 +267,7 @@ def test_file_events_only_inspect_known_agent_processes(monkeypatch):
 
 def test_the_audit_anchor_is_not_watched(monkeypatch, tmp_path):
     from types import SimpleNamespace
+
     from agentwall.audit import system_watcher as sw
     monkeypatch.setenv("AGENTWALL_AUDIT_ANCHOR", str(tmp_path / "heads.jsonl"))
     monkeypatch.setattr(sw, "attribute_event", lambda *a: pytest.fail("an audit write caused another audit event"))
@@ -276,7 +277,9 @@ def test_the_audit_anchor_is_not_watched(monkeypatch, tmp_path):
 def test_a_model_timeout_counts_as_a_failure(monkeypatch):
     """str(ReadTimeout) is empty, so the circuit breaker never opened and every call waited 7 s."""
     import asyncio
+
     import httpx
+
     from agentwall.layer3.injection import LLMInjectionClassifier
     from agentwall.proxy import AgentWallProxy
     monkeypatch.setattr(httpx.AsyncClient, "post", AsyncMock(side_effect=httpx.ReadTimeout("")))

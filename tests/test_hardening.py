@@ -5,7 +5,7 @@ import time
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
-import agentwall.main as main
+from agentwall import main
 
 KEY = "hardening-test-key-0123456789abcdef01234"
 
@@ -42,8 +42,10 @@ def test_websocket_accepts_without_auth_when_disabled(client):
 
 
 def test_websocket_auth_message(client, auth_on):
+    admin_token = client.post("/auth/login", json={"password": "test_admin"}).json()["token"]
+    client.cookies.clear()  # exercise first-message token auth, not the login cookie
     with client.websocket_connect("/ws/intercept") as ws:
-        ws.send_text(json.dumps({"type": "auth", "token": client.post("/auth/login", json={"password": "test_admin"}).json()["token"]}))
+        ws.send_text(json.dumps({"type": "auth", "token": admin_token}))
         _wait_for(lambda: main.active_connections)
     for token in ("not-valid", KEY):  # alerts cover every agent, so an agent's key is refused too
         with client.websocket_connect("/ws/intercept") as ws:

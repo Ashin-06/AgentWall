@@ -8,13 +8,13 @@ Key improvements:
   3. Structured output with attack taxonomy
   4. Fallback to ensemble heuristic if LLM unavailable
 """
+import asyncio
+import json
 import os
 import re
-import json
-import asyncio
-import httpx
 import time
 
+import httpx
 
 # ─── Hardened system prompt ────────────────────────────────────────────────────
 # NOTE: This prompt is deliberately resistant to being overridden by injected text.
@@ -82,7 +82,7 @@ class LLMInjectionClassifier:
         # A confident hit skips the slower LLM; otherwise the LLM is a second opinion.
         from agentwall.layer1.normaliser import normalise_text
         from agentwall.layer3._heuristics import heuristic_score
-        from agentwall.layer3.classifier import InjectionClassifier, BLOCK_SCORE, combine
+        from agentwall.layer3.classifier import BLOCK_SCORE, InjectionClassifier, combine
         clf = InjectionClassifier.instance()
         c = await asyncio.to_thread(clf.score, text) if clf.available else None
         h, matches = heuristic_score(normalise_text(text), goal=goal)
@@ -93,7 +93,7 @@ class LLMInjectionClassifier:
         if local >= BLOCK_SCORE or not self.use_llm or os.getenv("AGENTWALL_LLM_SECOND_OPINION", "1") == "0":
             return local_res
 
-        res = await self._llm_classify(text, goal, f"{call.get('tool_name')}({str(call.get('arguments'))})")
+        res = await self._llm_classify(text, goal, f"{call.get('tool_name')}({call.get('arguments')!s})")
         if res.get("score", 0.0) < local:
             res = {**res, **{k: v for k, v in local_res.items() if k != "source"}, "score": local}
         res = {**res, "classifier_score": c, "heuristic_score": h}
@@ -129,7 +129,7 @@ class LLMInjectionClassifier:
                 r.raise_for_status()
                 raw = r.json()["message"]["content"].strip()
                 return self._parse_json_result(raw, "ollama")
-        except Exception as e:
+        except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, RuntimeError, asyncio.TimeoutError, TimeoutError) as e:
             # P1 Fix: Mandatory fallback to heuristics if LLM is unreachable
             from agentwall.layer1.normaliser import normalise_text
             from agentwall.layer3._heuristics import heuristic_score

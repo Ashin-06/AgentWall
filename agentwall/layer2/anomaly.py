@@ -2,19 +2,26 @@
 Temporal Isolation Forest Ensemble with Redis State.
 Ensures anomaly baselines are shared across pods.
 """
+import json
 import math
+import os
 import re
 import time
+from typing import Any
+
 import joblib
-import os
-import json
+
+redis: Any = None
 try:
-    import redis
+    import redis as _redis_pkg
+
+    redis = _redis_pkg
 except ImportError:
-    redis = None
-import mmh3
+    pass
 from collections import defaultdict, deque
 from pathlib import Path
+
+import mmh3
 
 # Windows Fix: Use local models directory instead of root /data
 MODEL_DIR = Path(os.getenv("AGENTWALL_MODEL_DIR", "models"))
@@ -169,7 +176,7 @@ class TemporalAnomalyDetector:
     def _get_model(self, agent_id: str, window: int):
         key = f"{agent_id}:{window}"
         if key not in self._models:
-            np, IsolationForest = get_iso_forest()
+            _np, IsolationForest = get_iso_forest()
             self._models[key] = [
                 IsolationForest(n_estimators=50, contamination=0.01),
                 deque(maxlen=1000)
@@ -181,7 +188,7 @@ class TemporalAnomalyDetector:
         if len(history) < 20: return
         np, IsolationForest = get_iso_forest()
         X = np.array([h[0] for h in history])
-        models = []
+        models: list = []
         for max_samples in HISTORY_SIZES:
             subset = X[-max_samples:] if max_samples else X
             if len(subset) < 20: models.append(None); continue
@@ -198,5 +205,7 @@ class TemporalAnomalyDetector:
     def _load_all(self):
         for path in MODEL_DIR.glob("*_ensemble.joblib"):
             agent_id = path.stem.replace("_ensemble", "")
-            try: self._models[agent_id] = joblib.load(path)
-            except Exception: pass
+            try:
+                self._models[agent_id] = joblib.load(path)
+            except (OSError, ValueError, EOFError) as exc:
+                print(f"[Anomaly] Skipping unreadable model {path}: {exc}")

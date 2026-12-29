@@ -23,7 +23,7 @@ def test_metrics_endpoint(client):
 
 def test_list_limits_are_bound_parameters():
     """get_sessions/get_violations pass LIMIT as a bound parameter and honour it."""
-    from agentwall.audit.schema import init_db, get_sessions, get_violations
+    from agentwall.audit.schema import get_sessions, get_violations, init_db
     from agentwall.audit.write_queue import DBWriteQueue
     init_db()  # the in-memory DB does not outlive an earlier TestClient
     for i in range(3):

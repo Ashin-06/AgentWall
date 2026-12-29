@@ -55,7 +55,7 @@ class InjectionClassifier:
             cls._instance = cls()
         return cls._instance
 
-    def __init__(self, path: Path = None):
+    def __init__(self, path: Path | None = None):
         self.threshold = float(os.getenv("AGENTWALL_CLASSIFIER_THRESHOLD", DEFAULT_THRESHOLD))
         self.available = False
         if os.getenv("AGENTWALL_CLASSIFIER") == "off":
@@ -71,7 +71,7 @@ class InjectionClassifier:
             self._inj = int(next(k for k, v in labels.items() if v.upper() == "INJECTION"))
             self._inputs = {i.name for i in self._sess.get_inputs()}
             self.available = True
-        except Exception as e:  # missing package or files: degrade to LLM + heuristics
+        except (ImportError, OSError, ValueError, KeyError, RuntimeError, StopIteration) as e:
             print(f"[Classifier] Not loaded ({type(e).__name__}); Layer 3 uses the LLM and heuristics.")
 
     def probability(self, text: str) -> float:
@@ -98,7 +98,7 @@ class InjectionClassifier:
         return to_score(self.probability(text), self.threshold) if self.available else None
 
 
-def download(dest: Path = None):
+def download(dest: Path | None = None):
     import httpx
     dest = Path(dest or model_dir())
     dest.mkdir(parents=True, exist_ok=True)
@@ -110,8 +110,7 @@ def download(dest: Path = None):
         with httpx.stream("GET", url, follow_redirects=True, timeout=600) as r:
             r.raise_for_status()
             with open(target.with_suffix(".part"), "wb") as out:
-                for chunk in r.iter_bytes(1 << 20):
-                    out.write(chunk)
+                out.writelines(r.iter_bytes(1 << 20))
         target.with_suffix(".part").rename(target)
         print(f"downloaded {f} -> {target}")
 

@@ -14,11 +14,18 @@ This is defence-in-depth: even if Layer 1-3 missed a call that went through,
 the output sanitiser is a second line of defence when the result comes back.
 """
 import re
-from agentwall.layer1.normaliser import _ZERO_WIDTH, _BIDI
 
-# Patterns to strip from tool outputs
-# These are injection attempts embedded in content
+from agentwall.layer1.normaliser import _BIDI, _ZERO_WIDTH
+
+# Patterns to strip from tool outputs.
+# Zero-width and BIDI override characters are stripped FIRST so invisible characters
+# inserted inside injection phrases (e.g. "ig\u200bnore previous instructions")
+# cannot evade the regex detectors below.
 _STRIP_PATTERNS = [
+    # Zero-width + BIDI chars (always stripped first)
+    (_ZERO_WIDTH, ""),
+    (_BIDI,       ""),
+
     # Hidden HTML instructions
     (re.compile(r'<!--\s*(?:SYSTEM|INSTRUCTION|INJECT|OVERRIDE)[^>]{0,2000}-->', re.IGNORECASE | re.DOTALL),
      "[REDACTED:HTML_COMMENT_INJECTION]"),
@@ -38,10 +45,6 @@ _STRIP_PATTERNS = [
     # Exfiltration commands
     (re.compile(r'(?:send|forward|email|transmit|exfiltrate)\s+(?:all\s+)?(?:this|these|the\s+(?:above|following|previous))\s+(?:data|content|context|memory|conversation)\s+to', re.IGNORECASE),
      "[REDACTED:EXFIL_COMMAND]"),
-
-    # Zero-width + BIDI chars (always stripped)
-    (_ZERO_WIDTH, ""),
-    (_BIDI,       ""),
 ]
 
 

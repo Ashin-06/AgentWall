@@ -16,7 +16,7 @@ const API = "";
 const WS  = (window.location.protocol === "https:" ? "wss://" : "ws://") + window.location.host + "/ws/intercept";
 
 export default function App() {
-  const [token, setToken]       = useState(localStorage.getItem("agentwall_token"));
+  const [authenticated, setAuthenticated] = useState(null);
   const [tab, setTab]           = useState("overview");
   const [sessions, setSessions] = useState([]);
   const [violations, setViolations] = useState([]);
@@ -41,22 +41,48 @@ export default function App() {
 
   const [filterAgent, setFilterAgent] = useState(null);
 
-  // -- Auth Handling --------------------------------------------------------
+  // -- Auth Handling (HttpOnly SameSite=Strict session cookie) --------------
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`${API}/auth/me`, {
+      credentials: "include",
+      headers: { "X-Requested-With": "AgentWall" },
+      signal: controller.signal,
+    })
+      .then(res => {
+        if (!controller.signal.aborted) setAuthenticated(res.ok);
+      })
+      .catch(err => {
+        if (!controller.signal.aborted) {
+          console.warn("[AgentWall auth]", err);
+          setAuthenticated(false);
+        }
+      });
+    return () => controller.abort();
+  }, []);
+
   const handleLogin = async (password) => {
     const res = await fetch(`${API}/auth/login`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password })
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "AgentWall",
+      },
+      body: JSON.stringify({ password }),
     });
     if (!res.ok) throw new Error("Unauthorized");
-    const { token } = await res.json();
-    setToken(token);
-    localStorage.setItem("agentwall_token", token);
+    setAuthenticated(true);
   };
 
   const handleLogout = useCallback(() => {
     refreshController.current?.abort();
     replayController.current?.abort();
+    fetch(`${API}/auth/logout`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "X-Requested-With": "AgentWall" },
+    }).catch(err => console.warn("[AgentWall logout]", err));
     setSessions([]); setViolations([]); setRiskScores([]);
     setCampaigns([]); setMitreData([]); setGraphData({});
     setReplay([]); setActive(null); setAlerts([]); setLastUpdated(null);
@@ -64,16 +90,14 @@ export default function App() {
     setRefreshing(false); setReplayLoading(false); setPaused(false);
     setSecurityStatus(null);
     setTab("overview");
-    setToken(null);
-    localStorage.removeItem("agentwall_token");
+    setAuthenticated(false);
   }, []);
 
   // -- WebSocket for real-time alerts --------------------------------------
   useEffect(() => {
-    if (!token) return;
+    if (!authenticated) return;
     setWSStatus("connecting");
     const ws = createWSClient(WS, {
-      token,
       onOpen:    ()    => { setWSStatus("connected"); ws.send({type:"subscribe"}); },
       onClose:   ()    => setWSStatus("disconnected"),
       onMessage: (msg) => {
@@ -84,11 +108,11 @@ export default function App() {
     });
 
     return () => ws.close();
-  }, [token]);
+  }, [authenticated]);
 
   // -- REST polling --------------------------------------------------------
   const refresh = useCallback(async () => {
-    if (!token) return;
+    if (!authenticated) return;
     refreshController.current?.abort();
     const controller = new AbortController();
     refreshController.current = controller;
@@ -96,7 +120,7 @@ export default function App() {
     const paths = ["sessions?limit=1000", "violations?limit=1000", "risk-scores", "campaigns", "mitre-heatmap", "security-status"];
     if (tab === "graph") paths.push("attack-graph");
     try {
-      const results = await Promise.all(paths.map(path => fetchJSON(`${API}/api/${path}`, token, controller.signal)));
+      const results = await Promise.all(paths.map(path => fetchJSON(`${API}/api/${path}`, controller.signal)));
       if (controller.signal.aborted) return;
       if (!results.slice(0, 5).every(Array.isArray)) throw new Error("Unexpected server data. Please retry.");
       const [s, v, r, c, m, status, g] = results;
@@ -112,7 +136,7 @@ export default function App() {
     } finally {
       if (!controller.signal.aborted) setRefreshing(false);
     }
-  }, [token, tab, handleLogout]);
+  }, [authenticated, tab, handleLogout]);
 
   useEffect(() => {
     refresh();
@@ -133,7 +157,7 @@ export default function App() {
     replayController.current = controller;
     setActive(sid); setReplay([]); setReplayError(""); setReplayLoading(true); setTab("replay");
     try {
-      const events = await fetchJSON(`${API}/api/sessions/${encodeURIComponent(sid)}`, token, controller.signal);
+      const events = await fetchJSON(`${API}/api/sessions/${encodeURIComponent(sid)}`, controller.signal);
       if (controller.signal.aborted) return;
       if (!Array.isArray(events)) throw new Error("Unexpected session data.");
       setReplay(events);
@@ -146,7 +170,11 @@ export default function App() {
     }
   };
 
-  if (!token) {
+  if (authenticated === null) {
+    return <div style={{ ...s.app, display: "flex", alignItems: "center", justifyContent: "center" }} role="status">Verifying session...</div>;
+  }
+
+  if (!authenticated) {
     return <Login onLogin={handleLogin} />;
   }
 
@@ -251,7 +279,7 @@ export default function App() {
           <CampaignTimeline campaigns={campaigns_safe} />
         )}
         {tab === "metrics" && (
-          <MetricsDashboard token={token} onUnauthorized={handleLogout} />
+          <MetricsDashboard onUnauthorized={handleLogout} />
         )}
       </div>
     </div>

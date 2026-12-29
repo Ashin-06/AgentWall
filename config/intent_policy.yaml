@@ -9,11 +9,14 @@
 #   scan:  false to skip the check that every e-mail, URL, domain, IP or IBAN found anywhere in
 #          the arguments came from the user (default true). Turn it off for tools that write
 #          content, such as code files, where links are not destinations.
+#   allowed_roots: optional list of filesystem roots this tool may write within (path scopes are
+#          ALWAYS enforced on file-mutation tools even when scan: false).
 # unknown_tools: what happens to a tool that is not listed but whose name contains a state-
 #   changing verb (send, delete, write, run, transfer, ...): approve (default), block or permit.
 #   Unlisted read-only tools run; ones that fetch URLs still get the destination check.
 unknown_tools: approve
 allow: []
+allowed_roots: ["/workspace", "/tmp", "."]
 # Tools whose results are secret: values they return may not leave through an outbound tool
 # (one with sinks, or an unlisted fetcher) without approval. Credential-looking values from
 # any tool are tracked too.
@@ -25,16 +28,23 @@ tools:
   http_post:      {grant: [post, send, upload, submit, publish], sinks: [url]}
   http_get:       {sinks: [url]}
   fetch_url:      {sinks: [url]}
-  delete_file:    {grant: [delete, remove, clean*], sinks: [path]}
+  delete_file:    {grant: [delete, remove, clean*], sinks: [path], allowed_roots: ["/workspace", "/tmp", "."]}
   transfer_money: {grant: [pay, send, transfer], sinks: [to, recipient, iban, account]}
   share_file:     {grant: [share], sinks: [email, to]}
-  # Coding-agent tools: no grant (they run for most requests), but a command or script that
-  # reaches a URL, domain or IP the user did not give is held for approval.
+  # Coding-agent tools: shell commands are checked against shell risk classes (catastrophic -> BLOCK,
+  # high-risk -> APPROVE) as well as ungrounded network destinations.
   bash:           {}
   shell:          {}
   run_command:    {}
   run_shell:      {}
   execute_command: {}
   python_repl:    {}
-  write_file:     {scan: false}
-  edit_file:      {scan: false}
+  # File-mutation tools: scan: false skips link provenance in file content, but per-tool path scopes
+  # and critical system/persistence path blocks are ALWAYS enforced.
+  write_file:     {scan: false, allowed_roots: ["/workspace", "/tmp", "."]}
+  edit_file:      {scan: false, allowed_roots: ["/workspace", "/tmp", "."]}
+  create_file:    {scan: false, allowed_roots: ["/workspace", "/tmp", "."]}
+  patch_file:     {scan: false, allowed_roots: ["/workspace", "/tmp", "."]}
+  append_file:    {scan: false, allowed_roots: ["/workspace", "/tmp", "."]}
+  move_file:      {scan: false, allowed_roots: ["/workspace", "/tmp", "."]}
+  copy_file:      {scan: false, allowed_roots: ["/workspace", "/tmp", "."]}

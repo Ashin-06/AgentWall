@@ -14,8 +14,8 @@ The compiled output is validated before use.
 import json
 import os
 import re
-import httpx
 
+import httpx
 
 COMPILER_SYSTEM = """You are a security policy compiler for AgentWall, a runtime firewall for AI agents.
 Convert the natural language security rule into a YAML policy rule dict.
@@ -97,5 +97,5 @@ class SemanticPolicyCompiler:
                 rule["_source"] = "nl_compiled"
                 rule["_nl_input"] = rule_text
                 return rule
-        except Exception as e:
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, OSError) as e:
             return {"error": str(e), "input": rule_text}
