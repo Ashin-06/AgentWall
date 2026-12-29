@@ -26,11 +26,13 @@ import time
 import uuid
 from typing import Any
 
-redis: Any
+redis: Any = None
 try:
-    import redis
+    import redis as _redis_pkg
+
+    redis = _redis_pkg
 except ImportError:
-    redis = None
+    pass
 
 TTL = int(os.getenv("AGENTWALL_HITL_TTL", "3600"))
 

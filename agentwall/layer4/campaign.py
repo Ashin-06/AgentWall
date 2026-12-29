@@ -9,11 +9,13 @@ from typing import Any
 
 import mmh3
 
-redis: Any
+redis: Any = None
 try:
-    import redis
+    import redis as _redis_pkg
+
+    redis = _redis_pkg
 except ImportError:
-    redis = None
+    pass
 from collections import deque
 
 

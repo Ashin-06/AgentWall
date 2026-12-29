@@ -11,11 +11,13 @@ from typing import Any
 
 import joblib
 
-redis: Any
+redis: Any = None
 try:
-    import redis
+    import redis as _redis_pkg
+
+    redis = _redis_pkg
 except ImportError:
-    redis = None
+    pass
 from collections import defaultdict, deque
 from pathlib import Path
 

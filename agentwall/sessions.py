@@ -15,11 +15,13 @@ from typing import Any
 import duckdb
 from fastapi import HTTPException
 
-_redis_mod: Any
+_redis_mod: Any = None
 try:
-    import redis as _redis_mod
+    import redis as _redis_pkg
+
+    _redis_mod = _redis_pkg
 except ImportError:
-    _redis_mod = None
+    pass
 
 _DB_ERRORS: tuple[type[BaseException], ...] = (OSError, RuntimeError, ValueError, duckdb.Error)
 try:

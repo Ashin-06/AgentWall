@@ -131,7 +131,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       AGENTWALL_ADMIN_PASSWORD: e2e-admin-password-not-secret
-      AGENTWALL_API_KEYS: e2e=e2e-agent-key-0123456789abcdef0123456789
+      AGENTWALL_API_KEYS: e2e-agent=e2e-agent-key-0123456789abcdef0123456789
       AGENTWALL_HMAC_KEY: ci-hmac-key-0123456789abcdef0123456789ab
       AGENTWALL_JWT_SECRET: ci-jwt-secret-0123456789abcdef0123456789
       AGENTWALL_DB: /tmp/agentwall-e2e.duckdb

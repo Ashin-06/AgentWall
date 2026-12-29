@@ -70,11 +70,13 @@ from agentwall.layer1.scopes import (
     shell_command_is_outbound,
 )
 
-_redis_mod: Any
+_redis_mod: Any = None
 try:
-    import redis as _redis_mod
+    import redis as _redis_pkg
+
+    _redis_mod = _redis_pkg
 except ImportError:
-    _redis_mod = None
+    pass
 
 PERMIT, APPROVE, BLOCK = "PERMIT", "APPROVE", "BLOCK"
 
