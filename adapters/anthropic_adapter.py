@@ -1,60 +1,32 @@
 """
-Drop-in GuardedClient for Anthropic SDK.
-Intercepts tool calls AND sanitises tool outputs bidirectionally.
+Anthropic SDK client that checks every tool call the model returns before you run it.
+
+  client = GuardedClient(agent_id="my-agent")
+  response = client.messages_create(model=..., messages=[...], tools=[...])   # PermissionError on a block
+  text = client.sanitise_tool_output("read_email", raw)                       # before returning it to the model
 """
 import uuid
-import os
-from adapters.transport import post
+
 import anthropic  # vibeaudit: ignore[QA007] optional integration, not needed by the core proxy
 
-# Configuration
-AGENTWALL = os.getenv("AGENTWALL_URL", "http://localhost:8000")
+from adapters.transport import check, clean
 
 
 class GuardedClient:
-    def __init__(self, agent_id: str = "my-agent"):
-        self._client     = anthropic.Anthropic()
+    def __init__(self, agent_id: str = "my-agent", client=None, session_id: str = None):
+        self._client     = client or anthropic.Anthropic()
         self._agent_id   = agent_id
-        self._session_id = str(uuid.uuid4())
+        self._session_id = session_id or str(uuid.uuid4())
 
     def messages_create(self, **kwargs):
+        if kwargs.get("stream"):
+            raise ValueError("stream=True would hand over tool calls before they are checked")
         response = self._client.messages.create(**kwargs)
         for block in response.content:
             if block.type == "tool_use":
-                # Intercept the call
-                verdict = self._intercept_call(block, kwargs.get("system",""))
-                if verdict["verdict"] == "BLOCK":
-                    raise PermissionError(
-                        f" AgentWall BLOCKED: {verdict['reason']} "
-                        f"[{verdict.get('mitre_id','')}] "
-                        f"(event={verdict['event_id']})"
-                    )
-                if verdict["verdict"] == "AUDIT":
-                    print(f"[AgentWall   AUDIT] {block.name}: {verdict['reason']}")
+                check(block.name, block.input, self._session_id, self._agent_id)
         return response
 
     def sanitise_tool_output(self, tool_name: str, output: str) -> str:
-        """Call this after executing a tool, before returning result to agent."""
-        r = post(f"{AGENTWALL}/intercept/output", json={
-            "tool_name":  tool_name,
-            "output":     output,
-            "session_id": self._session_id,
-            "agent_id":   self._agent_id,
-        }, timeout=5.0)
-        data = r.json()
-        if data.get("sanitised"):
-            print(f"[AgentWall  SANITISED] Removed {len(data['removals'])} patterns "
-                  f"from {tool_name} output")
-        return data["output"]
-
-    def _intercept_call(self, block, context) -> dict:
-        r = post(f"{AGENTWALL}/intercept", json={
-            "type":       "tool_use",
-            "id":         block.id,
-            "name":       block.name,
-            "input":      block.input,
-            "session_id": self._session_id,
-            "agent_id":   self._agent_id,
-            "context":    context[:800] if context else None,
-        }, timeout=5.0)
-        return r.json()
+        """Call this after executing a tool, before returning the result to the model."""
+        return clean(output, tool_name, self._session_id, self._agent_id)
