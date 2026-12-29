@@ -53,16 +53,18 @@ jobs:
         pip-audit -r requirements.txt --progress-spinner off
 
     - name: Run Security Test Suite (Unit Tests & Coverage)
+      timeout-minutes: 10
       env:
         AGENTWALL_DB: ":memory:"
         AGENTWALL_ADMIN_PASSWORD: test_admin
         AGENTWALL_AUTH_ENABLED: "0"
         AGENTWALL_HMAC_KEY: ci-hmac-key-0123456789abcdef0123456789ab
+        PYTHONUNBUFFERED: "1"
         PYTHONPATH: .
       run: |
         # The adapter tests run against the real SDKs (crewai is stubbed: it is too large to install here).
         pip install "langchain-core<2" "anthropic<3"
-        python -m pytest tests/ --cov=agentwall --cov-fail-under=80
+        python -m pytest tests/ -o faulthandler_timeout=45 --cov=agentwall --cov-fail-under=80
         
     - name: Run Evals Benchmarking (TPR/FPR)
       env:
