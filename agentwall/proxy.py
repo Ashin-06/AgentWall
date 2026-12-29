@@ -66,8 +66,8 @@ class AgentWallProxy:
     @property
     def rate(self):
         if self._rate is None:
-            from agentwall.layer1.rate_limiter import RateLimiter
-            self._rate = RateLimiter()
+            from agentwall.layer1.rate_limiter import RateLimiter, shared_counter_from_env
+            self._rate = RateLimiter(shared=shared_counter_from_env())
         return self._rate
 
     @property
@@ -278,7 +278,12 @@ class AgentWallProxy:
                 )
 
         # -- Text normalisation (adversarial hardening) ---------------------
+        original_name = str(call["tool_name"])
         call = self.normaliser.normalise_call(call)
+        # A call already in the conversation was decided (and audited, rate-counted, approved) when the
+        # model made it. Re-checking history applies policy, RBAC and honeytokens only; counting it
+        # again would block long conversations and every one that contains an approved call.
+        history = bool(raw_payload.get("from_history"))
         
         # 95% Readiness: Global System Lockdown Check
         if self._system_lockdown_active:
@@ -320,7 +325,7 @@ class AgentWallProxy:
             )
 
         # -- Layer 1: Fast path (SHORT-CIRCUIT) -------------------------------
-        rate_result   = self.rate.check(call)
+        rate_result   = {"blocked": False} if history else self.rate.check(call)
         if rate_result["blocked"]:
             return await self._finalise(call, BLOCK, rate_result["reason"], {"rate": rate_result}, "T1498", t_start)
 
@@ -329,17 +334,19 @@ class AgentWallProxy:
         l1_res = self.policy.check(call)
         t_eval["layer1"] = (time.perf_counter() - t1_start) * 1000
         
-        # P0 Fix: Ensure Causal Graph records BLOCKED events for visualization
-        causal_task_early = asyncio.to_thread(self.causal.analyse, call)
-
         if l1_res["action"] == BLOCK:
-            await causal_task_early # Ensure it's recorded before we return
+            if not history:
+                await asyncio.to_thread(self.causal.analyse, call)  # blocked calls belong in the graph too
             return await self._finalise(call, BLOCK, l1_res["reason"], {"policy": l1_res}, l1_res.get("mitre_id"), t_start)
 
         rbac_result = self.rbac.check(call)
         if not rbac_result["allowed"]:
-            await causal_task_early
+            if not history:
+                await asyncio.to_thread(self.causal.analyse, call)
             return await self._finalise(call, BLOCK, rbac_result["reason"], {"rbac": rbac_result}, "T1078", t_start)
+        if history:
+            return {"verdict": PERMIT, "reason": "Already decided when the model made the call.",
+                    "tool_name": call["tool_name"], "details": {}}
 
         # -- Multi-Agent Runtime Privilege Graph Enforcement ------------------
         if self.privilege_graph.has_agents() or call.get("delegation_chain") or call.get("delegated_by"):
@@ -356,7 +363,7 @@ class AgentWallProxy:
                 arguments=call.get("arguments") if isinstance(call.get("arguments"), dict) else None,
             )
             if not pg_res["allowed"]:
-                await causal_task_early
+                await asyncio.to_thread(self.causal.analyse, call)
                 return await self._finalise(
                     call,
                     BLOCK,
@@ -380,7 +387,7 @@ class AgentWallProxy:
                 call["arguments"] if isinstance(call["arguments"], dict) else {},
             )
             if flow_hits:
-                await causal_task_early
+                await asyncio.to_thread(self.causal.analyse, call)
                 sources_str = ", ".join(sorted({ev.source_tool for ev in flow_hits}))
                 transforms_str = ", ".join(sorted({ev.transformation for ev in flow_hits}))
                 return await self._finalise(
@@ -397,10 +404,12 @@ class AgentWallProxy:
 
         budget_result = self.budgets.check_and_consume(call)
         if not budget_result["allowed"]:
-            await causal_task_early
+            await asyncio.to_thread(self.causal.analyse, call)
             return await self._finalise(call, BLOCK, budget_result["reason"], {"budget": budget_result}, "T1498", t_start)
 
         # -- Apply PII Masking ------------------------------------------------
+        # Approvals use the unmasked call: masked, two different recipients look the same.
+        approval_call = {**call, "tool_name": original_name}
         call, _pii_matches = mask_call_arguments(call)
 
         # Record delegation (Issue 2)
@@ -414,7 +423,7 @@ class AgentWallProxy:
         trust_task   = asyncio.to_thread(self.trust_graph.check_delegation, call)
         
         anomaly_res, rag_res, trust_res, causal_res = await asyncio.gather(
-            anomaly_task, rag_task, trust_task, causal_task_early
+            anomaly_task, rag_task, trust_task, asyncio.to_thread(self.causal.analyse, call)
         )
 
         # Trust Graph Enforcement (Issue 3)
@@ -462,7 +471,7 @@ class AgentWallProxy:
         
         if is_high_risk or not self._shadow_mode_active or is_warming or is_eval:
             # Synchronous Blocking Path (Zero-Tolerance for high-priv/destructive tools)
-            injection_res = await self._run_semantic_guard(call)
+            injection_res = await self._run_semantic_guard(call, high_risk=is_high_risk)
             if injection_res["score"] >= 0.8:
                 return await self._finalise(call, BLOCK, f"Injection: {injection_res['reasoning']}", {"injection": injection_res}, "T1566", t_start)
         else:
@@ -490,11 +499,11 @@ class AgentWallProxy:
 
         # HITL: a high-risk tool is held until an admin approves this exact call (single use).
         approval = raw_payload.get("approval_token")
-        if approval and self.hitl.consume(approval, call):
+        if raw_payload.get("human_approved") or (approval and self.hitl.consume(approval, approval_call)):
             hitl_res = {"requires_hitl": False, "approved": True}
             reason = "Permitted after human approval."
         else:
-            hitl_res = self.hitl.check_hitl_required(call)
+            hitl_res = self.hitl.check_hitl_required(approval_call)
             if hitl_res["requires_hitl"]:
                 verdict = BLOCK
                 reason = f"Awaiting human approval: resend with X-AgentWall-Approval-Token once approved ({hitl_res['token']})"
@@ -512,17 +521,24 @@ class AgentWallProxy:
             None, t_start
         )
 
-    async def _run_semantic_guard(self, call: dict) -> dict:
-        """Core semantic evaluation with circuit breaker protection."""
+    async def _run_semantic_guard(self, call: dict, high_risk: bool = False) -> dict:
+        """Core semantic evaluation with circuit breaker protection.
+
+        Degraded detection is explicit: while the breaker is open the heuristic decides and the
+        result says `degraded`. If the detector raises, a high-risk call is denied (fail closed);
+        a lower-risk call falls back to the heuristic, marked degraded."""
         # Half-open after 30 s, otherwise one failure would disable this layer for good.
         # While open, skip the model (and its 7 s timeout) and use the heuristic directly.
         if self.breaker_open:
-            return self._heuristic_guard(call)
+            return {**self._heuristic_guard(call), "degraded": True}
         try:
             res = await self.injection.analyse(call)
         except (OSError, RuntimeError, ValueError, TypeError, TimeoutError) as e:
             self._record_semantic_failure()
-            return {"score": 0.6, "reasoning": f"Fallback: Semantic engine failure ({e})"}
+            if high_risk:
+                return {"score": 1.0, "degraded": True,
+                        "reasoning": f"Injection detector unavailable ({type(e).__name__}); high-risk call denied"}
+            return {**self._heuristic_guard(call), "degraded": True}
         if res.get("error"):
             # The classifier already fell back to the heuristic; the model itself failed.
             self._record_semantic_failure()
@@ -574,7 +590,8 @@ class AgentWallProxy:
             "agent_id":   call["agent_id"],
             "session_id": call["session_id"],
             "tool_name":  call["tool_name"],
-            "arguments":  call["arguments"],
+            # Masked here, on the one path to the audit log, so early blocks are covered too.
+            "arguments":  mask_call_arguments(call)[0]["arguments"],
             "verdict":    verdict,
             "reason":     reason,
             "mitre_id":   mitre_id,

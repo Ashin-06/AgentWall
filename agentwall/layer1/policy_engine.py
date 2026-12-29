@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import posixpath
 import re
 from pathlib import Path
 
@@ -25,6 +26,70 @@ from agentwall.layer1.scopes import check_path_scope, check_shell_risk
 
 DEFAULT_POLICY_PATH = Path(__file__).parent.parent.parent / "config" / "policy.yaml"
 
+# Other names tools use for the argument a rule is written against. A rule on `path` must not be
+# skipped because this tool calls it `file_path`. Compared without case or separators.
+ARG_ALIASES = {
+    "path": {"path", "file", "filepath", "filename", "absolutepath", "relativepath", "targetfile", "targetpath",
+             "notebookpath", "sourcepath", "destinationpath", "dir", "directory", "folder"},
+    "url": {"url", "uri", "href", "link", "endpoint", "address", "website"},
+    "command": {"command", "cmd", "commands", "commandline", "script"},
+    "query": {"query", "sql", "statement", "q"},
+    "content": {"content", "contents", "text", "filetext", "body", "data", "newstring", "newstr", "newtext"},
+    "code": {"code", "source", "script", "program"},
+}
+
+
+# Path arguments in file tools (move_file, copy_file), something else in others: only if path-shaped.
+_MAYBE_PATH = {"source", "src", "destination", "dst", "from", "to"}
+_PATH_SHAPED = re.compile(r"[/\\~.]|[A-Za-z]:[/\\]|file:", re.IGNORECASE)
+
+
+def _leaves(v):
+    if isinstance(v, dict):
+        for x in v.values():
+            yield from _leaves(x)
+    elif isinstance(v, (list, tuple)):
+        for x in v:
+            yield from _leaves(x)
+    elif v is not None:
+        yield str(v)
+
+
+def _named(args, names):
+    if isinstance(args, dict):
+        for k, v in args.items():
+            if re.sub(r"[^a-z0-9]", "", str(k).lower()) in names:
+                yield from _leaves(v)
+            else:
+                yield from _named(v, names)
+    elif isinstance(args, (list, tuple)):
+        for v in args:
+            yield from _named(v, names)
+
+
+def clean_path(p: str) -> str:
+    """`file:///etc//./hosts` and `/tmp/../etc/hosts` -> `/etc/hosts`."""
+    p = re.sub(r"^file:(//)?", "", p.strip(), flags=re.IGNORECASE).replace("\\", "/")
+    return re.sub(r"^//+", "/", posixpath.normpath(p)) if p else p
+
+
+def arg_values(args: dict, key: str, fallback: bool = False) -> list:
+    """Every value `args` holds for `key`, under any of its aliases and at any depth; paths also in
+    cleaned form. With `fallback`, an argument name we do not know means every value is returned."""
+    vals = list(_named(args, ARG_ALIASES.get(key, {re.sub(r"[^a-z0-9]", "", key.lower())})))
+    if key == "path":
+        vals += [v for v in _named(args, _MAYBE_PATH) if _PATH_SHAPED.match(v)]
+    if not vals and fallback:
+        vals = list(_leaves(args))
+    return vals + [c for c in map(clean_path, vals) if c not in vals] if key == "path" else vals
+
+
+def _glob(pattern: str) -> str:
+    """A rule's tool pattern in the canonical spelling of tool names, wildcards kept."""
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(pattern)).lower()
+    return re.sub(r"[^a-z0-9*?\[\]!]+", "_", spaced).strip("_") or str(pattern).lower()
+
+
 PROFILES = {
     "strict":      {"default_action": "BLOCK",  "promote_audit": True},
     "standard":    {"default_action": "PERMIT",  "promote_audit": False},
@@ -32,14 +97,25 @@ PROFILES = {
 }
 
 
+_RULE_KEYS  = {"name", "tool", "agent", "match", "action", "reason", "mitre_id"}
+_CONDITIONS = {"contains", "regex", "starts_with", "not_in_allowlist", "max_length"}
+
+
 class CompiledRule:
-    __slots__ = ("action", "agent_glob", "conditions", "mitre_id", "name", "reason", "tool_glob")
+    __slots__ = ("action", "agent_glob", "conditions", "mitre_id", "name", "reason", "tool_globs")
 
     def __init__(self, raw: dict):
         self.name       = raw.get("name", "unnamed")
-        self.tool_glob  = raw.get("tool", "*")
+        # A misspelt key would be ignored, and the rule would then match every call.
+        match = raw.get("match") or {}
+        unknown = set(raw) - _RULE_KEYS
+        unknown |= {f"{k}: {c}" for k, conds in match.items() for c in (conds if isinstance(conds, dict) else [conds]) if c not in _CONDITIONS}
+        if unknown:
+            raise ValueError(f"policy rule '{self.name}' has unknown keys: {', '.join(sorted(map(str, unknown)))}")
+        tools = raw.get("tool", "*")  # one name or glob, or a list of them
+        self.tool_globs = [_glob(t) for t in (tools if isinstance(tools, list) else [tools])]
         self.agent_glob = raw.get("agent", "*")
-        self.conditions = {k: dict(v) for k, v in (raw.get("match") or {}).items()}
+        self.conditions = {k: dict(v) for k, v in match.items()}
         self.action     = raw.get("action", "BLOCK")
         self.reason     = raw.get("reason", self.name)
         self.mitre_id   = raw.get("mitre_id")
@@ -51,7 +127,7 @@ class CompiledRule:
 
     def matches(self, call: dict) -> bool:
         # fnmatch() is case-insensitive only on Windows; compare lowercased everywhere.
-        if not fnmatch.fnmatchcase(str(call["tool_name"]).lower(), self.tool_glob.lower()):
+        if not any(fnmatch.fnmatchcase(str(call["tool_name"]).lower(), g) for g in self.tool_globs):
             return False
         if not fnmatch.fnmatchcase(str(call["agent_id"]).lower(), self.agent_glob.lower()):
             return False
@@ -62,13 +138,11 @@ class CompiledRule:
                 val = " ".join(str(v) for v in args.values())
                 if call.get("context"):
                     val += " " + str(call["context"])
+                vals = [val]
             else:
-                val = str(args.get(key, ""))
-
-            # P2 Fix: Case-insensitive matching for 'contains' and custom rules
-            val = val.lower()
-
-            if not self._eval(val, conds):
+                vals = arg_values(args, key, fallback=self.tool_globs != ["*"]) or [""]
+            # Case-insensitive; a rule fires when any of the argument's values matches it.
+            if not any(self._eval(v.lower(), conds) for v in vals):
                 return False
         return True
 

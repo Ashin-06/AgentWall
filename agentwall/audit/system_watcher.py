@@ -64,27 +64,37 @@ MAX_SCORE = sum(SIGNAL_WEIGHTS.values())  # 2.3 - normalization constant
 
 # -- MSA Implementation ---------------------------------------------------------
 
+def _agent_label(name: str, cmdline: str):
+    """Phase 1 of MSA: the agent this process belongs to, or None."""
+    return KNOWN_AGENTS.get(name) or next((label for sig, label in KNOWN_CLI_AGENTS.items() if sig in cmdline), None)
+
+
 def _get_process_snapshot() -> list[dict]:
-    """Capture current process table for attribution scoring."""
+    """Known agent processes with what attribution scoring needs. Open files, parent and CPU are read
+    for those only: on Windows they take tens of seconds over a full process table, holding the GIL
+    and stalling every request."""
     snapshot = []
     try:
-        for proc in psutil.process_iter(['pid', 'name', 'cmdline', 'open_files', 'cpu_percent', 'ppid', 'create_time']):
+        for proc in psutil.process_iter(['pid', 'name', 'cmdline']):
             try:
                 info = proc.info
                 name = (info['name'] or "").lower()
                 cmd  = " ".join(info['cmdline'] or []).lower()
-                open_paths = set()
+                label = _agent_label(name, cmd)
+                if label is None:
+                    continue
                 try:
-                    open_paths = {f.path for f in (info['open_files'] or [])}
-                except (psutil.AccessDenied, TypeError):
-                    pass
+                    open_paths = {f.path for f in proc.open_files()}
+                except psutil.AccessDenied:
+                    open_paths = set()
                 snapshot.append({
                     "pid":         info['pid'],
                     "name":        name,
                     "cmdline":     cmd,
+                    "label":       label,
                     "open_files":  open_paths,
-                    "cpu_pct":     info['cpu_percent'] or 0.0,
-                    "ppid":        info['ppid'],
+                    "cpu_pct":     proc.cpu_percent() or 0.0,
+                    "ppid":        proc.ppid(),
                 })
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
@@ -143,18 +153,8 @@ def attribute_event(event_path: str, event_ts: float) -> dict:
             "pid": int | None
         }
     """
-    snapshot = _get_process_snapshot()
-
-    # Phase 1: Candidate filtering
-    candidates = []
-    for proc in snapshot:
-        if proc["name"] in KNOWN_AGENTS:
-            candidates.append((proc, KNOWN_AGENTS[proc["name"]]))
-        else:
-            for sig, label in KNOWN_CLI_AGENTS.items():
-                if sig in proc["cmdline"]:
-                    candidates.append((proc, label))
-                    break
+    # Phase 1: candidate filtering (done while taking the snapshot)
+    candidates = [(proc, proc["label"]) for proc in _get_process_snapshot()]
 
     if not candidates:
         return {"agent_id": "system_sentinel", "confidence": 0.0, "contested": False, "pid": None}
@@ -208,7 +208,7 @@ class SystemAuditHandler(FileSystemEventHandler):
 
     # Filename patterns to ignore (internal AgentWall files)
     IGNORE_PATTERNS = frozenset([
-        ".duckdb", ".wal", ".log", ".pyc", "__pycache__", ".tmp", "audit_spillover"
+        ".duckdb", ".wal", ".log", ".pyc", "__pycache__", ".tmp", ".joblib"
     ])
 
     def __init__(self, loop):
@@ -220,6 +220,10 @@ class SystemAuditHandler(FileSystemEventHandler):
             return
         filename = os.path.basename(event.src_path)
         if any(x in filename for x in self.IGNORE_PATTERNS):
+            return
+        # The audit anchor gets a line per event: watching it would make every event cause another.
+        anchor = os.getenv("AGENTWALL_AUDIT_ANCHOR")
+        if anchor and os.path.abspath(event.src_path) == os.path.abspath(anchor):
             return
 
         # Debounce: ignore events within 1 second of the last event on the same path

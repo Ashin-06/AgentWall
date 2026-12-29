@@ -1,95 +1,39 @@
-# COMPARISON.md - AgentWall vs. Related Work
+# Comparison with related tools
 
-## Context
+Checked in December 2026 against public documentation, not by running the other tools. These projects
+move quickly: "not found in its docs" means we did not see it there, not that it cannot be done.
 
-This document positions AgentWall relative to existing tools and frameworks in the AI agent security space. A key component of any MTech thesis is a formal comparison against baselines.
-
----
-
-## 1. Comparison Table
-
-| Feature / Dimension | **AgentWall** | **LiteLLM Proxy** | **Guardrails-AI** | **OWASP LLM Top 10 Mitigations** |
+| | **AgentWall** | **LiteLLM proxy** | **Guardrails AI** | **MCP pinning tools** (RugSnare, AgentGate, mcp-pin and others) |
 |---|---|---|---|---|
-| **Primary Purpose** | AI Agent Security Firewall | LLM API Load Balancing & Cost Control | LLM Output Validation | Security Guidelines (not a tool) |
-| **Deployment Model** | Sidecar Proxy | Sidecar Proxy | In-process Library | Documentation |
-| **Protocol Support** | OpenAI, Anthropic, Gemini | 100+ LLM providers | LLM-agnostic | N/A |
-| **Process Attribution** |  OS-level (psutil/watchdog) |  Not provided |  Not provided |  Not provided |
-| **Policy Enforcement (Tool Calls)** |  YAML rule engine |  Not provided |  Output guardrails only |  Recommended practice |
-| **Tamper-Evident Audit Log** |  HMAC-chained DuckDB |  Request logs only |  Not provided |  Not provided |
-| **Honeytoken Active Defense** |  Built-in |  Not provided |  Not provided |  Recommended (LLM07) |
-| **MITRE ATT&CK Mapping** |  Automated per-event |  Not provided |  Not provided |  Framework reference only |
-| **Multi-Agent Trust Graph** |  Confusion-deputy defense |  Not provided |  Not provided |  Not provided |
-| **Prompt Injection Detection** |  Layer 3 Semantic Engine |  Not provided |  Output validation |  Recommended (LLM01) |
-| **Real-Time SOC Dashboard** |  React + Session Replay |  Basic UI |  Not provided |  Not provided |
-| **Anomaly Detection** |  Isolation Forest ensemble |  Not provided |  Not provided |  Not provided |
-| **Rate Limiting** |  Per-agent |  Per-model |  Not provided |  Not provided |
-| **RBAC** |  Agent-level RBAC |  Team-level |  Not provided |  Not provided |
-| **Horizontal Scaling** |  Redis-backed state |  Native |  Stateless | N/A |
-| **Zero Config Attribution** |  No agent modification needed |  Agent must set base_url |  Requires code instrumentation | N/A |
-| **Open Source** |  MIT License |  MIT License |  Apache 2.0 |  CC License |
+| Main purpose | Decide whether an agent's tool call may run | One API for many providers; keys, budgets, routing | Validate model input and output in your code | Detect changed or poisoned MCP tools |
+| Where it sits | Proxy between agent and provider, or an SDK adapter | Proxy between application and provider; MCP gateway | Library in the application | Between agent and MCP server, or in CI |
+| Providers | OpenAI Chat Completions, Anthropic Messages, Gemini `generateContent` | Many more | Any | Not applicable |
+| Rules on tool calls and arguments | YAML policy, per-agent RBAC | [Tool permission guardrail](https://docs.litellm.ai/docs/proxy/guardrails/tool_permission), [tool policies](https://docs.litellm.ai/docs/proxy/tool_policies) | Through validators you write | Varies |
+| Checks the call against what the user asked | [Intent guard](README.md#stopping-prompt-injection-at-the-tool-boundary) | Not found in its docs | Not found in its docs | Not their purpose |
+| Holds changed tool definitions | Yes, in gateway requests | Not found in its docs | Not its purpose | Yes, at the MCP connection, which is earlier |
+| Prompt-injection detection | Heuristics, optional classifier and LLM; about half of real injections | [Guardrails, several from partners](https://docs.litellm.ai/docs/proxy/security_owasp_llm_top10), off by default | Validators | Scans tool descriptions |
+| Tamper-evident audit log | HMAC chain over every field | Not found in its docs | No | Varies |
+| MCP gateway | No | [Yes](https://docs.litellm.ai/docs/mcp) | No | Some |
+| License | MIT | MIT, with a commercial edition | Apache 2.0 | Varies |
 
----
+**When to use what.** If you need many providers, budgets or an MCP gateway, use LiteLLM; its tool
+permission rules may be all you need. AgentWall can sit in front of it (`AGENTWALL_UPSTREAM_URL`).
+AgentWall is for the case where the model may be hijacked and you want a deterministic check of each call
+against the user's own request, human approval bound to one exact call, and a log that shows tampering.
+If your main worry is third-party MCP servers, put a tool that proxies the MCP connection there as well.
 
-## 2. Detailed Comparison
+## OWASP Top 10 for LLM applications (2025)
 
-### 2a. vs. LiteLLM Proxy
-
-**LiteLLM** ([github.com/BerriAI/litellm](https://github.com/BerriAI/litellm)) is the most widely deployed open-source LLM proxy. Its primary purpose is **cost control, load balancing, and multi-provider abstraction** - not security.
-
-**Key Differences:**
-- LiteLLM logs requests but does not perform semantic analysis or policy enforcement on tool call arguments.
-- LiteLLM has no concept of agent identity or process attribution.
-- LiteLLM provides no active defense mechanisms (honeytokens, MITRE mapping, etc.).
-- AgentWall is not a replacement for LiteLLM - they are complementary. AgentWall can be deployed upstream of LiteLLM in a pipeline.
-
-### 2b. vs. Guardrails-AI
-
-**Guardrails-AI** ([github.com/guardrails-ai/guardrails](https://github.com/guardrails-ai/guardrails)) focuses on **LLM output validation** - ensuring structured outputs conform to schemas and detecting harmful content in responses.
-
-**Key Differences:**
-- Guardrails-AI operates at the LLM response level (output), while AgentWall operates at the tool call level (behavior).
-- Guardrails-AI requires code instrumentation in the agent application. AgentWall is a network-level proxy requiring only `base_url` redirection.
-- Guardrails-AI has no audit trail, no attribution, and no MITRE mapping.
-- The threat models are complementary: Guardrails prevents LLM hallucinations; AgentWall prevents malicious tool-level actions.
-
-### 2c. vs. OWASP LLM Top 10
-
-**OWASP LLM Top 10** ([owasp.org/www-project-top-10-for-large-language-model-applications](https://owasp.org/www-project-top-10-for-large-language-model-applications/)) is a **risk framework**, not an implementation. It documents the 10 most critical security risks for LLM applications.
-
-AgentWall directly implements mitigations for multiple OWASP LLM categories:
-
-| OWASP LLM Risk | AgentWall Mitigation |
+| Risk | What AgentWall does |
 |---|---|
-| **LLM01: Prompt Injection** | Layer 3 Semantic Injection Engine (LLMInjectionClassifier) |
-| **LLM02: Insecure Output Handling** | Policy engine blocks dangerous tool calls spawned by LLM |
-| **LLM06: Sensitive Information Disclosure** | Honeytoken defense + `/etc/passwd`, `.env` policy rules |
-| **LLM07: Insecure Plugin Design** | Trust Graph confusion-deputy defense; RBAC per tool |
-| **LLM08: Excessive Agency** | Rate limiter + policy engine blocks over-privileged tool calls |
+| LLM01 Prompt injection | Intent guard on every returned tool call; partial detection in Layer 3; held tool definitions |
+| LLM02 Sensitive information disclosure | File and destination rules, secret data-flow tracking, honeytokens you place; PII is masked in the log only |
+| LLM03 Supply chain | Changed or poisoned tool definitions are held; nothing for models or packages |
+| LLM05 Improper output handling | Tool calls checked before the agent runs them; response text sanitised |
+| LLM06 Excessive agency | Policy, RBAC, rate limits, human approval |
+| LLM10 Unbounded consumption | Per-agent rate limits and a request size limit; no token budgets |
 
----
-
-## 3. Novelty Statement
-
-No existing tool in the open-source ecosystem combines:
-1. **OS-level process attribution** without TLS interception
-2. **HMAC-chained forensic audit logs** with session replay
-3. **Honeytoken active defense** specifically for AI agent traffic
-4. **MITRE ATT&CK automated mapping** for agent behaviors
-5. **Multi-agent trust graph** with confused-deputy prevention
-
-This combination of primitives, applied specifically to the AI agent threat model, constitutes a novel security architecture that has not been previously published.
-
----
-
-## 4. Positioning in the Literature
-
-AgentWall occupies a unique position at the intersection of three research areas:
-
-- **AI Safety / LLMSec**: Agent alignment and preventing unintended autonomous behavior.
-- **Security Monitoring (SIEM/SOAR)**: Tamper-evident logging, MITRE mapping, SOC-style dashboards.
-- **Supply Chain Security**: Attributing actions to specific tools/processes, verifying integrity.
-
-Relevant prior work:
-- *"Attacking Large Language Model Applications"* (Greshake et al., 2023) - establishes the prompt injection threat model that AgentWall's Layer 3 defends against.
-- *"AgentBench"* (Liu et al., 2023) - benchmarks agent capabilities; AgentWall provides the security monitoring layer for such benchmarked agents.
-- *"Honeyfiles: Honeypots for Document Management Systems"* (Bowen et al., 2009) - foundational honeytoken work adapted here for AI agent context.
+## Related research
+- Greshake et al., 2023, *Not what you've signed up for: Compromising Real-World LLM-Integrated
+  Applications with Indirect Prompt Injection*: the attack the intent guard answers.
+- Debenedetti et al., 2024, *AgentDojo*: the benchmark behind the results in the README.

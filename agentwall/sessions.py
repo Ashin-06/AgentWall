@@ -15,6 +15,7 @@ from typing import Any
 import duckdb
 from fastapi import HTTPException
 
+_redis_mod: Any
 try:
     import redis as _redis_mod
 except ImportError:

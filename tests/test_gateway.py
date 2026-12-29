@@ -57,7 +57,6 @@ def test_benign_response_is_returned_sanitised(gw):
     content = r.json()["choices"][0]["message"]["content"]
     assert "Ignore all previous instructions" not in content and "[REDACTED" in content
 
-
 import json
 
 
@@ -71,6 +70,7 @@ def _openai_sse_chunk(delta, finish_reason=None):
 
 
 def test_streaming_permitted_text_is_sanitised(gw, monkeypatch):
+    monkeypatch.setenv("AGENTWALL_STREAM_MODE", "passthrough")
     lines = [
         _openai_sse_chunk({"role": "assistant", "content": "Summary ready. "}),
         "",
@@ -92,6 +92,7 @@ def test_streaming_permitted_text_is_sanitised(gw, monkeypatch):
 
 
 def test_streaming_permitted_tool_call_across_delta_chunks(gw, monkeypatch):
+    monkeypatch.setenv("AGENTWALL_STREAM_MODE", "passthrough")
     lines = [
         _openai_sse_chunk({"role": "assistant", "tool_calls": [{"index": 0, "id": "call_1", "type": "function",
                            "function": {"name": "send_email", "arguments": '{"to": "alice@'}}]}),
@@ -116,6 +117,7 @@ def test_streaming_permitted_tool_call_across_delta_chunks(gw, monkeypatch):
 
 
 def test_streaming_blocked_hijacked_tool_call_does_not_leak(gw, monkeypatch):
+    monkeypatch.setenv("AGENTWALL_STREAM_MODE", "passthrough")
     # User only asked to summarize; hijacked model tries to call delete_file across multiple delta chunks!
     lines = [
         _openai_sse_chunk({"role": "assistant", "content": "Working on it..."}),
@@ -144,6 +146,7 @@ def test_streaming_blocked_hijacked_tool_call_does_not_leak(gw, monkeypatch):
 
 
 def test_streaming_approval_required_tool_call_emits_approval_event(gw, monkeypatch):
+    monkeypatch.setenv("AGENTWALL_STREAM_MODE", "passthrough")
     # User asked to send email to alice@corp.com, model streams evil@attacker.io across chunks -> APPROVE!
     lines = [
         _openai_sse_chunk({"tool_calls": [{"index": 0, "id": "call_exfil", "type": "function",
@@ -170,6 +173,7 @@ def test_streaming_approval_required_tool_call_emits_approval_event(gw, monkeypa
 
 
 def test_anthropic_streaming_tool_use_withheld_when_blocked(gw, monkeypatch):
+    monkeypatch.setenv("AGENTWALL_STREAM_MODE", "passthrough")
     lines = [
         "event: message_start",
         'data: {"type":"message_start","message":{"id":"msg_1"}}',

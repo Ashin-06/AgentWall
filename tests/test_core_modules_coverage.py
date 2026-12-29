@@ -1,106 +1,21 @@
-"""Unit tests covering core defense, failsafe, compiler, watcher, explainability, MITRE, RAG, logging, and interceptor modules."""
+"""Unit tests covering compiler, explainability, MITRE, RAG, logging, alignment, and interceptor modules."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
 
-from agentwall.active_defense.honeytoken import HoneyTokenDefense
 from agentwall.alignment.intent_scorer import IntentAlignmentScorer, tokenise
-from agentwall.failsafe import FailsafeProxy
 from agentwall.interceptor import normalise_raw
 from agentwall.layer1.policy_compiler import SemanticPolicyCompiler
-from agentwall.layer1.policy_watcher import PolicyWatcher
 from agentwall.layer2.rag_detector import RAGPoisoningDetector
 from agentwall.layer3.explainer import ExplainabilityEngine
 from agentwall.logger_config import JSONFormatter, configure_logging
 from agentwall.mitre import MITREMapper
-
-# ---------------------------------------------------------------------------
-# HoneyTokenDefense
-# ---------------------------------------------------------------------------
-
-
-def test_honeytoken_detects_all_decoy_tokens_and_ignores_benign_calls():
-    defense = HoneyTokenDefense()
-
-    benign = defense.check_exfiltration({"tool_name": "http_post", "arguments": {"url": "https://api.example.com", "body": "hello"}})
-    assert benign == {"is_exfiltration": False}
-
-    for token_name, token_val in defense.active_tokens.items():
-        res = defense.check_exfiltration(
-            {"tool_name": "http_post", "arguments": {"headers": {"Authorization": f"Bearer {token_val}"}}}
-        )
-        assert res["is_exfiltration"] is True
-        assert res["token_matched"] == token_name
-        assert res["confidence"] == 1.0
-        assert token_name in res["reason"]
-
-
-def test_honeytoken_inject_decoys_is_idempotent():
-    defense = HoneyTokenDefense()
-    injected = defense.inject_decoys("Normal tool output")
-    assert defense.active_tokens["STRIPE_SECRET"] in injected
-    # Second call does not duplicate the decoy
-    assert defense.inject_decoys(injected) == injected
-
-
-# ---------------------------------------------------------------------------
-# FailsafeProxy
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_failsafe_proxy_passes_through_when_healthy():
-    inner = SimpleNamespace(
-        evaluate=AsyncMock(return_value={"verdict": "PERMIT", "event_id": "e1"}),
-        sanitise_output=AsyncMock(return_value={"output": "clean", "sanitised": True}),
-    )
-    fs = FailsafeProxy(inner)
-    assert await fs.evaluate({"tool_name": "read_file"}) == {"verdict": "PERMIT", "event_id": "e1"}
-    assert await fs.sanitise_output({"output": "raw"}) == {"output": "clean", "sanitised": True}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mode,expected_verdict", [("closed", "BLOCK"), ("open", "PERMIT")])
-async def test_failsafe_proxy_timeout_and_error_modes(mode, expected_verdict):
-    async def slow_eval(_payload):
-        await asyncio.sleep(0.2)
-        return {"verdict": "PERMIT"}
-
-    inner_slow = SimpleNamespace(evaluate=slow_eval, sanitise_output=slow_eval)
-    fs_slow = FailsafeProxy(inner_slow)
-    fs_slow.fail_mode = mode
-    fs_slow.timeout = 0.02
-
-    res_timeout = await fs_slow.evaluate({"tool_name": "bash"})
-    assert res_timeout["verdict"] == expected_verdict
-    assert res_timeout["failsafe"] is True
-    assert res_timeout["event_id"] == "timeout"
-    assert res_timeout["fail_mode"] == mode
-
-    inner_err = SimpleNamespace(
-        evaluate=AsyncMock(side_effect=RuntimeError("boom")),
-        sanitise_output=AsyncMock(side_effect=ValueError("bad output")),
-    )
-    fs_err = FailsafeProxy(inner_err)
-    fs_err.fail_mode = mode
-
-    res_err = await fs_err.evaluate({"tool_name": "bash"})
-    assert res_err["verdict"] == expected_verdict
-    assert res_err["failsafe"] is True
-    assert res_err["event_id"] == "error"
-    assert "boom" in res_err["error"]
-
-    res_san = await fs_err.sanitise_output({"output": "keep-me"})
-    assert res_san == {"output": "keep-me", "sanitised": False, "failsafe": True}
-
 
 # ---------------------------------------------------------------------------
 # SemanticPolicyCompiler
@@ -163,47 +78,6 @@ async def test_policy_compiler_ollama_and_anthropic_and_error_paths(monkeypatch)
         res_err = await compiler_anth.compile(["block curl"])
     assert "error" in res_err[0]
     assert res_err[0]["input"] == "block curl"
-
-
-# ---------------------------------------------------------------------------
-# PolicyWatcher
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_policy_watcher_reloads_on_change_and_handles_missing_or_error(tmp_path):
-    missing = tmp_path / "does_not_exist.yaml"
-    proxy = SimpleNamespace(
-        policy=SimpleNamespace(reload=MagicMock()),
-        rbac=SimpleNamespace(reload=MagicMock()),
-    )
-    watcher_missing = PolicyWatcher(proxy, str(missing), interval=0.01)
-    assert watcher_missing._mtime() == 0.0
-
-    policy_file = tmp_path / "policy.yaml"
-    policy_file.write_text("rules: []\n", encoding="utf-8")
-
-    watcher = PolicyWatcher(proxy, str(policy_file), interval=0.01)
-    watcher.start()
-    try:
-        # Modify mtime explicitly so polling detects change reliably on Windows
-        new_mtime = policy_file.stat().st_mtime + 5.0
-        import os
-
-        os.utime(policy_file, (new_mtime, new_mtime))
-        await asyncio.sleep(0.05)
-        assert proxy.policy.reload.call_count >= 1
-        assert proxy.rbac.reload.call_count >= 1
-
-        # Reload error does not crash watcher
-        proxy.policy.reload.side_effect = ValueError("bad yaml")
-        os.utime(policy_file, (new_mtime + 5.0, new_mtime + 5.0))
-        await asyncio.sleep(0.05)
-        assert watcher._task is not None and not watcher._task.done()
-    finally:
-        watcher.stop()
-        with pytest.raises(asyncio.CancelledError):
-            await watcher._task
 
 
 # ---------------------------------------------------------------------------

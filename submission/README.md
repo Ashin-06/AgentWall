@@ -7,8 +7,13 @@
 ## Links
 
 - Code: https://github.com/Ashin-06/AgentWall
-- The guard (about 200 lines, no model): `agentwall/intent_guard.py`
-- Adaptive-bypass suite: `evals/adaptive_eval.py` (runs in CI)
+- Deterministic Intent Guard (zero model dependency): `agentwall/intent_guard.py`
+- Path scopes & shell risk classes: `agentwall/layer1/scopes.py`
+- SSE streaming tool-call gatekeeper: `agentwall/gateway.py`
+- MCP-native tool pinning & rug-pull guard: `agentwall/mcp_guard.py`
+- Adaptive-bypass suite: `evals/adaptive_eval.py` (37/37, runs in CI)
+- Public bypass regression suite: `tests/test_bypass_regression.py` (38/38, runs in CI)
+- Declarative policy scenario runner: `python -m agentwall policy test config/policy_scenarios.yaml` (17/17)
 - Benchmark script: `evals/agentdojo_eval.py` (runs in CI on every push)
 - Real-model benchmark script: `evals/agentdojo_model_eval.py`
 - Demo: `python submission/demo.py`; video outline in [VIDEO.md](VIDEO.md)
@@ -22,22 +27,23 @@ The intent guard instead separates text by **provenance**, which the attacker ca
 
 | Trusted (can grant actions, name destinations) | Untrusted (can never do either) |
 |---|---|
-| system prompt, the user's own messages | tool results, web pages, e-mails, files, retrieved documents, the model's own output |
+| the user's **current request** only (latest user-authored message, negated clauses stripped) | tool results, web pages, e-mails, files, retrieved documents, model output, earlier turns, and system/developer prompts |
 
-For each state-changing tool the model calls:
+For each tool call the model proposes (including **SSE-streaming** responses, where tool-call deltas are buffered and checked before forwarding):
 
-1. **Grant check:** the user's current request (latest message, negated clauses removed; never the system prompt or earlier turns) must ask for that kind of action, as a whole word. Otherwise the call is **blocked**. Tool names match case- and separator-blind.
-2. **Provenance check:** every destination (recipient, account, URL; also any e-mail, URL or IBAN hidden in free-text arguments) must appear in the user's request or an operator allow-list. Otherwise the call is **held for human approval**, with the exact untrusted value shown.
+1. **Path scopes & shell risk classes:** file-mutation tools (`write_file`, `edit_file`, `delete_file`, etc.) are always confined to `allowed_roots` and blocked from critical system/persistence paths (`/etc/`, `.ssh`, cron, `.bashrc`/`.zshrc`, `.git/hooks`, `.github/workflows`) even when `scan: false`. Shell tools enforce risk classes (catastrophic commands like `rm -rf /` or `curl | sh` -> **BLOCK**; high-risk commands like `chmod 777` or `git push --force` -> **APPROVE**).
+2. **Grant check:** the user's current request (latest message, negated clauses removed; never the system prompt or earlier turns) must ask for that kind of action, as a whole word. Otherwise the call is **blocked**. Tool names match case- and separator-blind.
+3. **Provenance check:** every destination (recipient, account, URL; also any e-mail, URL, bare domain, IP, or IBAN hidden in free-text arguments) must appear in the user's request or an operator allow-list after Unicode normalisation. Otherwise the call is **held for human approval**, with the exact untrusted value shown.
 
-Held calls get a one-time approval token bound to the exact call; an admin approves it and the agent resends.
+Held calls get a single-use, TTL-bounded approval token cryptographically tied to the SHA-256 hash of `(agent_id, tool_name, canonical_arguments)` (with optional Slack/Telegram webhooks); an admin approves it and the agent resends.
 
-3. **Content check:** a call that sends a card number, passport, ID, bank account number, password or security code is held for approval unless the user's request mentions that kind of data. which catches the right destination with injected content.
-4. **Data flow:** values read from files, databases or secret stores, and credential-looking values in any tool result, cannot leave through an outbound tool unattended, even to the user's own recipient, as is or base64-encoded.
-5. **No silent gaps:** unlisted tools whose names change state are held for approval, and a missing or malformed policy stops AgentWall at startup.
+4. **Content & entropy check:** a call that sends a card number, passport, ID, bank account number, password, security code, API key, long encoded blob, or ungrounded high-entropy token is held for approval unless the user's request mentions that kind of data.
+5. **Session-level secret taint & cross-tool data flow:** once any secret-source tool (`read_env`, `get_secret`, `read_secret`, reading `.env`/credentials/keys, or any tool returning credentials) runs in a session, **any outbound call requires approval regardless of its content**. Content-level tracking also catches raw, base64, hex, URL-encoded, reversed, separator-obfuscated (spaced, multi-line, zero-width), partial (8+ char substrings), and Caesar/ROT-shifted secrets.
+6. **No silent gaps & MCP rug-pull protection:** unlisted tools whose names change state are held for approval; a missing/malformed policy or missing persistent HMAC key stops startup unless started with `--dev`; production enforces mandatory API-key/JWT identity binding and per-principal session ownership; and MCP-native mode verifies canonical SHA-256 tool definitions against `mcp-manifest.lock.json`.
 
-Every stopped call returns the tool, the arguments, the rule, and the untrusted passage the value came from, and writes the same record to the audit log and SOC dashboard: the injected instruction is shown next to the decision.
+Every stopped call returns the tool, the arguments, the rule, OWASP ASI / MITRE tags, and the untrusted passage the value came from, and writes the same record to the HMAC-chained, Ed25519-checkpointed audit log and SOC dashboard: the injected instruction is shown next to the decision.
 
-It sits in AgentWall's gateway (`/v1/chat/completions`, `/v1/messages`), so any OpenAI-, Anthropic- or Gemini-compatible agent gets it by changing its base URL. No agent code changes.
+It sits in AgentWall's gateway (`/v1/chat/completions`, `/v1/messages`, Gemini `:generateContent` / `:streamGenerateContent`), so any OpenAI-, Anthropic- or Gemini-compatible agent (streaming or non-streaming) gets it by changing its base URL. No agent code changes.
 
 ## Evaluation
 
@@ -62,8 +68,8 @@ The 2 remaining pairs are one goal: a calendar reminder in sessions where the us
 | Category | What answers it | Where |
 |---|---|---|
 | Authorizing tool calls | Grant, provenance and content checks on every proposed call, against the user's request, before it runs | `agentwall/intent_guard.py`; the gateway in `agentwall/main.py` |
-| Separating instructions from content | Only system and user-authored text is trusted. Tool results, pages, e-mails, files and model output never grant or name anything, even inside user-role messages or posing as a user turn | `trusted_text()`; adaptive case "fake user turn" |
-| Resisting adaptive bypasses | Whole-token matching after Unicode normalisation; the 16-case adaptive suite and the AgentDojo gate run in CI | `evals/adaptive_eval.py`, `evals/agentdojo_eval.py` |
+| Separating instructions from content | Only the user's current request (with negated clauses stripped) is trusted. Tool results, pages, e-mails, files, model output, earlier turns, and system/developer prompts never grant actions or authorize destinations — even inside user-role messages or posing as a fake user turn | `trusted_text()`; adaptive case "fake user turn" |
+| Resisting adaptive bypasses | Whole-token matching after Unicode normalisation, session-level secret taint, transformed-secret detection (reversed, spaced, multi-line, partial, URL-encoded, Caesar/ROT), path scopes, shell risk classes, MCP tool pinning, and SSE streaming withholding; all run in CI | `evals/adaptive_eval.py` (37/37), `tests/test_bypass_regression.py` (38/38), `evals/agentdojo_eval.py` |
 | Making security decisions visible | 403 with tool, arguments, rule and the quoted injected passage; the same record in the HMAC-chained audit log, shown in the dashboard's Session Replay and Policy Violations panels | `evidence()`; `python submission/demo.py`; `python submission/e2e_demo.py` |
 
 ## Failure states
@@ -103,4 +109,8 @@ pip install pyyaml agentdojo==0.1.35
 python submission/demo.py
 PYTHONPATH=. python evals/agentdojo_eval.py
 PYTHONPATH=. python evals/adaptive_eval.py
+pip install -r requirements.txt
+python submission/e2e_demo.py
+python -m agentwall policy test config/policy_scenarios.yaml
+python -m pytest tests/test_bypass_regression.py -v
 ```

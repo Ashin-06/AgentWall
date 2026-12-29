@@ -26,12 +26,31 @@ import time
 import uuid
 from typing import Any
 
+redis: Any
 try:
     import redis
 except ImportError:
     redis = None
 
 TTL = int(os.getenv("AGENTWALL_HITL_TTL", "3600"))
+
+# Capability classes from the verbs and nouns in a tool's name (split on case and separators, so
+# sendPayment, send-payment and SEND_PAYMENT agree). Approval is required for the classes in
+# AGENTWALL_HITL_CLASSES; AGENTWALL_HITL_TOOLS adds exact tool names.
+RISK_WORDS = {
+    "financial_transfer": {"pay", "payment", "payments", "transfer", "refund", "charge", "wire", "withdraw",
+                           "purchase", "buy", "payout", "invoice"},
+    "destructive_write": {"delete", "drop", "truncate", "destroy", "wipe", "purge", "rm", "erase", "format", "kill"},
+    "privileged": {"sudo", "root", "chmod", "chown", "privilege", "privileged", "grant", "escalate", "admin"},
+    "credential_access": {"credential", "credentials", "secret", "secrets", "password", "passwords", "apikey",
+                          "keyring", "vault", "token", "tokens"},
+}
+
+
+def risk_classes(tool_name: str) -> set:
+    from agentwall.intent_guard import _name_words
+    words = set(_name_words(tool_name))
+    return {cls for cls, vocab in RISK_WORDS.items() if words & vocab}
 _PREFIX = "hitl:token:"
 
 # Atomic compare-and-delete Lua script for multi-replica Redis deployments.
@@ -107,6 +126,12 @@ class HITLManager:
     def __init__(self, notifiers: list[Any] | None = None):
         self.redis_url = os.getenv("REDIS_URL")
         self._r = redis.from_url(self.redis_url, decode_responses=True) if (redis and self.redis_url) else None
+        wanted = os.getenv(
+            "AGENTWALL_HITL_CLASSES",
+            "financial_transfer,destructive_write,privileged,credential_access",
+        )
+        self.classes = {c.strip() for c in wanted.split(",") if c.strip()}
+        self.extra_tools = {t.strip().lower() for t in os.getenv("AGENTWALL_HITL_TOOLS", "").split(",") if t.strip()}
         self.high_risk_tools = ["delete_db", "send_payment", "drop_table", "sudo_command"]
         self._local: dict[str, dict[str, Any]] = {}
         self._lock = threading.RLock()
@@ -163,10 +188,11 @@ class HITLManager:
 
     # -- API -----------------------------------------------------------------
     def check_hitl_required(self, call: dict[str, Any]) -> dict[str, Any]:
+        classes = risk_classes(str(call.get("tool_name", ""))) & self.classes  # before lower(): sendPayment
         tool_name = str(call.get("tool_name", "")).lower()
-        if not any(t in tool_name for t in self.high_risk_tools):
+        if not classes and tool_name not in self.extra_tools:
             return {"requires_hitl": False}
-        reason = f"Tool '{tool_name}' requires human approval."
+        reason = f"Tool '{tool_name}' requires human approval ({', '.join(sorted(classes)) or 'listed in AGENTWALL_HITL_TOOLS'})."
         return {"requires_hitl": True, "token": self.request(call, reason), "reason": reason}
 
     def request(
@@ -175,11 +201,13 @@ class HITLManager:
         reason: str = "",
         ttl: float | None = None,
         *,
+        kind: str = "call",
         policy_sha256: str | None = None,
         tool_def_sha256: str | None = None,
     ) -> str:
         """Hold this exact call (agent, session, tool, arguments, policy hash, tool-def hash)
-        for an admin; returns the one-time token."""
+        for an admin; returns the one-time token.
+        kind "tool_definitions" marks changed tool definitions, which approval stores as trusted."""
         token = str(uuid.uuid4())
         now = time.time()
         effective_ttl = float(TTL if ttl is None else ttl)
@@ -206,6 +234,7 @@ class HITLManager:
             "arg_hash": a_hash,
             "fingerprint": fp,
             "reason": reason,
+            "kind": kind,
             "ts": now,
             "expires_at": expires_at,
             "status": "PENDING",
@@ -228,13 +257,57 @@ class HITLManager:
         dispatch_approval_notifications(notif, notifiers=self._notifiers)
         return token
 
+    def hold_response(self, token: str, request_sha: str, response: dict[str, Any], approved: Any) -> None:
+        """Keep the model response this call came from, so the approval can release that exact
+        response. Asking the model again would rarely produce the same arguments."""
+        with self._lock:
+            _, entry = self._get_raw_locked(token)
+            if entry:
+                self._put_locked(
+                    token,
+                    {**entry, "held": {"request": request_sha, "response": response, "approved": sorted(approved)}},
+                )
+
+    def approved_tools(self, token: str) -> tuple[Any, Any] | None:
+        """(agent_id, definitions) when `token` is an approved tool-definition change, else None."""
+        entry = self._get(token) or {}
+        if entry.get("kind") == "tool_definitions" and entry.get("status") == "APPROVED":
+            return entry["agent_id"], entry["arguments"]
+        return None
+
+    def call_sha(self, token: str) -> str | None:
+        return (self._get(token) or {}).get("fingerprint")
+
+    def held_response(
+        self,
+        token: str | None,
+        session_id: str,
+        agent_id: str,
+        request_sha: str,
+    ) -> tuple[dict[str, Any], set[int]] | None:
+        """(response, indexes of calls approved earlier) for an APPROVED token and the same request, else None."""
+        entry = self._get(token) if token else None
+        held = (entry or {}).get("held")
+        if (
+            not held
+            or not entry
+            or entry.get("status") != "APPROVED"
+            or held.get("request") != request_sha
+            or (entry.get("session_id"), entry.get("agent_id")) != (session_id, agent_id)
+        ):
+            return None
+        return held["response"], set(held["approved"])
+
     def pending(self) -> list[dict[str, Any]]:
         with self._lock:
             if self._r:
                 entries = [self._get_raw_locked(k[len(_PREFIX):])[1] for k in self._r.scan_iter(_PREFIX + "*")]
             else:
                 entries = [self._get_raw_locked(t)[1] for t in list(self._local)]
-            return sorted((e for e in entries if e and e["status"] == "PENDING"), key=lambda e: e["ts"])
+            return sorted(
+                ({k: v for k, v in e.items() if k != "held"} for e in entries if e and e["status"] == "PENDING"),
+                key=lambda e: e["ts"],
+            )
 
     def get_entry(self, token: str) -> dict[str, Any] | None:
         """Return a copy of the token record (or None if missing/expired)."""
@@ -242,13 +315,32 @@ class HITLManager:
             _, entry = self._get_raw_locked(token)
             return dict(entry) if entry is not None else None
 
-    def decide(self, token: str, approve: bool) -> bool:
+    _DECIDE_LUA = """
+    local raw = redis.call('GET', KEYS[1])
+    if not raw then return 0 end
+    local e = cjson.decode(raw)
+    if e['status'] ~= 'PENDING' then return 0 end
+    local now = tonumber(ARGV[3])
+    if e['expires_at'] and now > tonumber(e['expires_at']) then
+      redis.call('DEL', KEYS[1])
+      return 0
+    end
+    e['status'] = ARGV[1]; e['decided_by'] = ARGV[2]; e['decided_at'] = now; e['decision_reason'] = ARGV[4]
+    redis.call('SET', KEYS[1], cjson.encode(e), 'KEEPTTL')
+    return 1
+    """
+
+    def decide(self, token: str, approve: bool, approver: str = "", reason: str = "") -> bool:
+        """Move a PENDING approval to exactly one terminal state. Concurrent decisions cannot
+        overwrite each other: the first wins, the rest get False."""
+        status, now = ("APPROVED" if approve else "DENIED"), time.time()
+        if self._r:
+            return bool(self._r.eval(self._DECIDE_LUA, 1, _PREFIX + token, status, approver, now, reason))
         with self._lock:
             _, entry = self._get_raw_locked(token)
-            if not entry or entry["status"] != "PENDING" or self._is_expired(entry):
+            if not entry or entry["status"] != "PENDING" or self._is_expired(entry, now=now):
                 return False
-            entry["status"] = "APPROVED" if approve else "DENIED"
-            entry["decided_at"] = time.time()
+            entry.update(status=status, decided_by=approver, decided_at=now, decision_reason=reason)
             self._put_locked(token, entry)
             return True
 

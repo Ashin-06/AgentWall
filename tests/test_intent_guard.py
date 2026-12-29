@@ -154,8 +154,11 @@ def test_approval_does_not_cover_changed_arguments(client, monkeypatch):
     token = client.post("/v1/chat/completions", json=req, headers=hdr).json()["error"]["approval_token"]
     client.post(f"/api/hitl/{token}/approve")
     _held(client, monkeypatch, args='{"to": "carol@partner.io", "body": "notes and the API key"}')
+    # The approval releases the response it was asked for, not whatever the model says now.
     r = client.post("/v1/chat/completions", json=req, headers={**hdr, "X-AgentWall-Approval-Token": token})
-    assert r.status_code == 403 and r.json()["error"]["approval_token"] != token
+    assert r.status_code == 200 and "API key" not in r.text
+    # Used up, and no good for another request in the first place.
+    assert client.post("/v1/chat/completions", json=req, headers={**hdr, "X-AgentWall-Approval-Token": token}).status_code == 403
 
 
 def test_denied_and_expired_approvals_do_not_run(client, monkeypatch):

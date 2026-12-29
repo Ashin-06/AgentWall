@@ -17,8 +17,9 @@ import fnmatch
 def _covers(earlier: dict, later: dict) -> bool:
     """True when every call `later` matches is also matched by `earlier`."""
     for key in ("tool", "agent"):
-        g1, g2 = str(earlier.get(key, "*")).lower(), str(later.get(key, "*")).lower()
-        if g1 != "*" and not fnmatch.fnmatchcase(g2, g1):
+        g1, g2 = ([str(g).lower() for g in (v if isinstance(v, list) else [v])]
+                  for v in (earlier.get(key, "*"), later.get(key, "*")))
+        if not all(any(a == "*" or fnmatch.fnmatchcase(b, a) for a in g1) for b in g2):
             return False
     m1 = earlier.get("match") or {}
     m2 = later.get("match") or {}

@@ -5,9 +5,11 @@ Ensures attack correlation works across multiple pods in K8s.
 import json
 import os
 import time
+from typing import Any
 
 import mmh3
 
+redis: Any
 try:
     import redis
 except ImportError:

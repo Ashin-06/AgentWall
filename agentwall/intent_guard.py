@@ -70,6 +70,7 @@ from agentwall.layer1.scopes import (
     shell_command_is_outbound,
 )
 
+_redis_mod: Any
 try:
     import redis as _redis_mod
 except ImportError:
@@ -84,11 +85,11 @@ _TLDS = (
     "club|tk|ml|ga|cf|gq|cc|ws|to|sh|gg|ly|pw|link|live|shop|store|cloud|tech|zip|mov|in|br|jp|kr|nl|eu"
 )
 _IDENT = re.compile(
-    r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"                                       # e-mail
+    r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+"                          # e-mail (the lookbehinds keep matching linear)
     r"|\b[a-z]{2}\d{2}[a-z0-9]{10,30}\b"                                   # IBAN
     r"|(?:https?|ftp|wss?)://[^\s'\"<>]+|\bwww\.[^\s'\"<>]+"               # URL
     r"|\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b"                               # IPv4
-    r"|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:" + _TLDS + r")\b(?:[:/][^\s'\"<>]*)?"
+    r"|(?<![a-z0-9-])(?<![a-z0-9-]\.)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:" + _TLDS + r")\b(?:[:/][^\s'\"<>]*)?"
 )
 
 # Sensitive content in an outgoing call: (name, pattern, words that let the user ask for it).
@@ -172,7 +173,7 @@ def tool_key(name: Any) -> str:
 
 
 def _name_words(name: Any) -> list[str]:
-    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", unicodedata.normalize("NFKC", str(name)))
+    spaced = re.sub(r"([a-z0-9])([A-Z])|([A-Z])([A-Z][a-z])", r"\1\3 \2\4", unicodedata.normalize("NFKC", str(name)))
     return [w for w in re.split(r"[^a-z0-9]+", spaced.lower()) if w]
 
 
@@ -539,12 +540,12 @@ def tool_results(protocol: str, body: dict) -> list[tuple[str, str]]:
     names = {}
     for m in body.get("messages") or []:
         for tc in m.get("tool_calls") or []:  # OpenAI
-            names[tc.get("id")] = (tc.get("function") or {}).get("name", "")
+            names[tc.get("id")] = (tc.get("function") or tc.get("custom") or {}).get("name", "")
         for b in m.get("content") if isinstance(m.get("content"), list) else []:
             if isinstance(b, dict) and b.get("type") == "tool_use":  # Anthropic
                 names[b.get("id")] = b.get("name", "")
     for m in body.get("messages") or []:
-        if m.get("role") == "tool":
+        if m.get("role") in ("tool", "function"):
             out.append((names.get(m.get("tool_call_id"), m.get("name", "")), "\n".join(_all_texts(m.get("content")))))
         for b in m.get("content") if isinstance(m.get("content"), list) else []:
             if isinstance(b, dict) and b.get("type") == "tool_result":

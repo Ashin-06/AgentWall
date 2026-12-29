@@ -158,6 +158,7 @@ def test_audit_chain_helpers_ed25519_anchor_and_cli(tmp_path, monkeypatch):
     pub_file.write_bytes(pub_pem)
 
     monkeypatch.setenv("AGENTWALL_HMAC_KEY", key)
+    monkeypatch.setenv("AGENTWALL_KEY_ID", "k1")
     monkeypatch.setenv("AGENTWALL_ED25519_PRIVATE_KEY", str(priv_file))
     monkeypatch.setenv("AGENTWALL_CHECKPOINT_ANCHOR", str(anchor_file))
     monkeypatch.delenv("AGENTWALL_CHECKPOINT_WEBHOOK", raising=False)
@@ -385,7 +386,21 @@ def test_system_watcher_snapshot_scoring_and_attribution():
         def info(self):
             if self._raise:
                 raise self._raise
-            return self._info
+            return {"pid": self._info.get("pid"), "name": self._info.get("name"), "cmdline": self._info.get("cmdline")}
+
+        def open_files(self):
+            if self._raise:
+                raise self._raise
+            val = self._info.get("open_files", [])
+            if isinstance(val, list):
+                return val
+            raise psutil.AccessDenied(self._info.get("pid", 0))
+
+        def cpu_percent(self):
+            return self._info.get("cpu_percent", 0.0)
+
+        def ppid(self):
+            return self._info.get("ppid", 0)
 
     # 1. _get_process_snapshot handles normal procs, AccessDenied on open_files, and NoSuchProcess
     bad_open = SimpleNamespace()
@@ -431,7 +446,7 @@ def test_system_watcher_snapshot_scoring_and_attribution():
 
     # 4. attribute_event: clear single winner (open file + cpu + name)
     cand_snap = [
-        {"pid": 101, "name": "cursor", "cmdline": "cursor", "open_files": {"/w/a.py"}, "cpu_pct": 15.0, "ppid": None},
+        {"pid": 101, "name": "cursor", "label": "Cursor_AI", "cmdline": "cursor", "open_files": {"/w/a.py"}, "cpu_pct": 15.0, "ppid": None},
     ]
     with patch("agentwall.audit.system_watcher._get_process_snapshot", return_value=cand_snap):
         res_win = system_watcher.attribute_event("/w/a.py", 1.0)
@@ -442,8 +457,8 @@ def test_system_watcher_snapshot_scoring_and_attribution():
 
     # 5. attribute_event: tied candidates -> CPU tiebreaker + contested=True, including CLI agent
     tied_snap = [
-        {"pid": 201, "name": "python", "cmdline": "python -m aider", "open_files": set(), "cpu_pct": 6.0, "ppid": None},
-        {"pid": 202, "name": "python", "cmdline": "python -m opendevin", "open_files": set(), "cpu_pct": 25.0, "ppid": None},
+        {"pid": 201, "name": "python", "label": "Aider", "cmdline": "python -m aider", "open_files": set(), "cpu_pct": 6.0, "ppid": None},
+        {"pid": 202, "name": "python", "label": "OpenDevin", "cmdline": "python -m opendevin", "open_files": set(), "cpu_pct": 25.0, "ppid": None},
     ]
     with patch("agentwall.audit.system_watcher._get_process_snapshot", return_value=tied_snap):
         res_tie = system_watcher.attribute_event("/w/b.py", 1.0)

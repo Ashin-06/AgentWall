@@ -32,7 +32,8 @@ class RBACEngine:
         try:
             with open(path, encoding="utf-8") as f:
                 data = yaml.safe_load(f) or {}
-            return data.get("rbac", {})
+            # Agent ids reach check() lowercased; a role named "FinanceBot" must still apply.
+            return {str(name).lower(): role for name, role in (data.get("rbac") or {}).items()}
         except FileNotFoundError:
             return {}
 
@@ -57,8 +58,10 @@ class RBACEngine:
         allowed_tools = role_config.get("allowed_tools", [])
         deny_others   = role_config.get("deny_all_others", False)
 
+        from agentwall.layer1.policy_engine import _glob, arg_values
+
         tool_permitted = any(
-            fnmatch.fnmatchcase(str(tool_name).lower(), str(pat).lower())
+            fnmatch.fnmatchcase(str(tool_name).lower(), _glob(pat))
             for pat in allowed_tools
         )
         if allowed_tools and not tool_permitted and (deny_others or role_config.get("strict", False)):
@@ -72,8 +75,8 @@ class RBACEngine:
 
         # Check path restrictions with traversal & separator normalisation.
         if "allowed_paths" in role_config:
-            args = call.get("arguments", {})
-            path_args = extract_paths(args)
+            args = call.get("arguments") or {}
+            path_args = list(dict.fromkeys([*extract_paths(args), *filter(None, arg_values(args, "path"))]))
             for path_arg in path_args:
                 norm_p = normalise_path_str(path_arg)
                 if ".." in norm_p.split("/"):

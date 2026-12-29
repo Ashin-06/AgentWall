@@ -1,0 +1,5 @@
+# Vite writes LF or copies the source as it is; CI compares the committed build byte for byte.
+dashboard/index.html text eol=lf
+dashboard/dist/**/*.js text eol=lf
+dashboard/dist/**/*.css text eol=lf
+dashboard/dist/index.html text eol=lf

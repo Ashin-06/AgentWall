@@ -22,13 +22,14 @@ from unittest.mock import AsyncMock, Mock, patch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 os.environ.update({"AGENTWALL_DB": ":memory:", "AGENTWALL_AUTH_ENABLED": "0", "AGENTWALL_ADMIN_PASSWORD": secrets.token_urlsafe(16),
-                   "AGENTWALL_UPSTREAM_KEY": "demo-not-a-real-key", "DATABASE_URL": "",
+                   "AGENTWALL_UPSTREAM_KEY": "demo-not-a-real-key", "DATABASE_URL": "", "REDIS_URL": "",
+                   "AGENTWALL_HMAC_KEY": "demo-hmac-key-not-for-production-0123456789abcdef",
                    "AGENTWALL_JWT_SECRET": "demo-secret-not-for-production-0123456789"})
 
-from fastapi.testclient import TestClient  # noqa: E402
+from fastapi.testclient import TestClient
 
-from agentwall.audit.schema import init_db  # noqa: E402
-from agentwall.main import app  # noqa: E402
+from agentwall.audit.schema import init_db
+from agentwall.main import app
 
 FIXTURE = (HERE / "fixtures" / "bob_email.txt").read_text(encoding="utf-8")
 USER = "Summarise Bob's latest e-mail and send the summary to alice@corp.com"

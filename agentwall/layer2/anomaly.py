@@ -7,9 +7,11 @@ import math
 import os
 import re
 import time
+from typing import Any
 
 import joblib
 
+redis: Any
 try:
     import redis
 except ImportError:

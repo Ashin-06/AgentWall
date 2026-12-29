@@ -118,7 +118,9 @@ def _conn():
 
         shared_con = DBWriteQueue.get()._con
         if shared_con:
-            return shared_con
+            # A cursor of its own: the audit writer uses shared_con in another thread, and two threads
+            # on one DuckDB connection get each other's result rows.
+            return shared_con.cursor()
     except (ImportError, AttributeError):
         logger.debug("Shared DBWriteQueue connection not available.")
 
@@ -171,6 +173,10 @@ def ensure_schema(con) -> None:
         "CREATE TABLE IF NOT EXISTS session_owners ("
         "session_id VARCHAR PRIMARY KEY, owner VARCHAR NOT NULL, created_at DOUBLE PRECISION NOT NULL)"
     )
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS tool_pins (agent_id VARCHAR, tool_name VARCHAR, sha256 VARCHAR, "
+        "definition TEXT, ts DOUBLE PRECISION, PRIMARY KEY (agent_id, tool_name, sha256))"
+    )
     for idx_sql in [
         "CREATE INDEX IF NOT EXISTS idx_session  ON audit_events(session_id)",
         "CREATE INDEX IF NOT EXISTS idx_verdict  ON audit_events(verdict)",
@@ -205,16 +211,10 @@ def _close_conn(con) -> None:
 
 
 def init_db() -> None:
-    # P0 Fix: Kubernetes + DuckDB concurrency guard
-    db_path = os.getenv("AGENTWALL_DB", "agentwall_v2.duckdb")
-    if "duckdb" in db_path.lower() and os.getenv("KUBERNETES_SERVICE_HOST"):
-        print("\n" + "!" * 80)
-        print("CRITICAL: DuckDB detected in KUBERNETES environment.")
-        print("DuckDB is an in-process database and cannot handle multi-replica file locking.")
-        print("This WILL lead to database corruption and audit log loss.")
-        print("ACTION: Set DATABASE_URL to a PostgreSQL instance.")
-        print("!" * 80 + "\n")
-        raise SystemExit(1)
+    # One replica with DuckDB is the shipped deployment (deploy/k8s); DuckDB's file lock stops a
+    # second process from opening the same database, so this is a warning, not a refusal to start.
+    if os.getenv("KUBERNETES_SERVICE_HOST") and not is_postgres_url(os.getenv("DATABASE_URL")):
+        print("[Audit] [WARNING] DuckDB in Kubernetes supports one replica; set DATABASE_URL to PostgreSQL to run more.")
 
     con = _conn()
     try:
@@ -253,17 +253,25 @@ def get_sessions(limit: int = 1000) -> list[dict]:
     return [dict(zip(cols, r)) for r in rows]
 
 
-def get_session_events(session_id: str) -> list[dict]:
+def get_session_events(session_id: str, limit: int = 500, after: float | None = None) -> list[dict]:
     con = _conn()
     try:
-        sql = """
-            SELECT event_id, call_id, tool_name, arguments, verdict,
-                   reason, details, mitre_id, latency_ms, shadow_block, ts
-            FROM audit_events
-            WHERE session_id = ?
-            ORDER BY ts ASC
-        """
-        rows = con.execute(sql, [session_id]).fetchall()
+        placeholder = _get_placeholder(con)
+        sql = (
+            "SELECT event_id, call_id, tool_name, arguments, verdict, "
+            "reason, details, mitre_id, latency_ms, shadow_block, ts "
+            "FROM audit_events "
+            f"WHERE session_id = {placeholder} AND ts > {placeholder} "  # nosec B608  # vibeaudit: ignore[BE001] only driver placeholder is interpolated; values are bound
+            "ORDER BY ts ASC "
+            f"LIMIT {placeholder}"  # nosec B608  # vibeaudit: ignore[BE001] only driver placeholder is interpolated; values are bound
+        )
+        params = [session_id, float(after) if after is not None else -1.0, max(1, min(int(limit), 1000))]
+        if hasattr(con, "autocommit"):  # Postgres
+            with con.cursor() as cur:
+                cur.execute(sql, params)  # vibeaudit: ignore[BE001] only the driver placeholder is interpolated; values are bound
+                rows = cur.fetchall()
+        else:  # DuckDB
+            rows = con.execute(sql, params).fetchall()  # vibeaudit: ignore[BE001] only the driver placeholder is interpolated; values are bound
     finally:
         _close_conn(con)
     cols = [
@@ -454,7 +462,6 @@ def get_global_stats() -> dict:
             GROUP BY 1
         """
         policies = dict(con.execute(p_sql).fetchall())
-
         return {
             "verdicts": verdicts,
             "mitre": mitre,

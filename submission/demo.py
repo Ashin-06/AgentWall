@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from agentwall import intent_guard as ig  # noqa: E402
+from agentwall import intent_guard as ig
 
 policy = ig.load_policy(Path(__file__).resolve().parent.parent / "config" / "intent_policy.yaml")
 

@@ -2,6 +2,45 @@
 
 All notable changes to this project. Versions follow [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+- Streaming clients (OpenAI and Anthropic formats). The answer is checked whole, then sent as events.
+- Tool definitions are pinned: a changed or suspicious one is held until an admin approves it
+  (`AGENTWALL_TOOL_PINNING`).
+- Secrets read by one tool cannot leave through another without approval.
+- PostgreSQL storage, tested in CI against a real server; several replicas append to one chain.
+- Rate limits shared through Redis; `/ready`; pages of session events.
+- HMAC key rotation (`AGENTWALL_HMAC_KEYS`) and an optional export of the chain head.
+- A request size limit, `AGENTWALL_MAX_BODY_BYTES` (10 MB).
+
+### Changed
+- **The audit API and the live-alert WebSocket need the admin login.** An agent's key used to read every
+  agent's log.
+- Approval is decided by what a tool's name says it does (`AGENTWALL_HITL_CLASSES`), and the approver sees
+  the real arguments.
+- Shadow mode keeps every authorization block. A detector that fails denies high-risk calls.
+- An error in the intent guard denies the call.
+- `patch_crewai` fails if CrewAI is missing instead of doing nothing. The adapters refuse `stream=True`.
+- The provider timeout is 10 minutes instead of 1. psutil 7 replaces psutil 5.
+
+### Fixed
+- An approval was bound to masked arguments, so it also covered a different recipient.
+- A policy rule with a misspelt condition matched every call; it now stops the server from starting.
+- Policy and RBAC were skipped for other spellings of a tool or argument name, and for nested values.
+- Legacy `function_call`, custom tool calls and Gemini snake_case fields were not checked.
+- A payment approved through the gateway never ran and blocked the conversation.
+- LangChain and CrewAI tools ran although AgentWall had blocked them.
+- Text built to be slow for the detectors stopped the server for up to 47 seconds; file events stopped it
+  for minutes on Windows.
+- The dashboard could receive rows that belonged to another query, and its shipped build was out of date.
+- Blocked calls were logged with PII unmasked.
+- Malformed requests caused 500 errors, and the Kubernetes deployment stopped at startup.
+
+### Removed
+- `failsafe.py`, `policy_watcher.py`, `active_defense/` and `adapters/cloud.py`, which did nothing, with the
+  settings `AGENTWALL_FAIL_MODE`, `AGENTWALL_PIPELINE_TIMEOUT` and `AGENTWALL_SPILLOVER_LOG`.
+
 ## 2.1.0 — 2026-12-02
 
 ### Added

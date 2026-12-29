@@ -164,14 +164,14 @@ async def test_proxy_privilege_graph_integration():
     assert ev_block["owasp_asi"] == "ASI03"
     assert ev_block["details"]["privilege_graph"]["code"] == "PRIVILEGE_ESCALATION"
 
-    # Delegated call to list_files (within intersection) -> PERMIT!
+    # Delegated call to list_files (within intersection and default RBAC /tmp/*) -> PERMIT!
     ev_ok = await proxy.evaluate(
         {
             "session_id": "pg_s1",
             "agent_id": "ops_agent",
             "delegation_chain": ["triage_agent", "ops_agent"],
             "tool_name": "list_files",
-            "arguments": {"directory": "/workspace"},
+            "arguments": {"directory": "/tmp/workspace"},
         }
     )
     assert ev_ok["verdict"] != "BLOCK"
