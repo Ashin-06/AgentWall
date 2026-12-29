@@ -1,5 +1,6 @@
 """Thin wrapper around schema.write_event - v2 passes mitre_id and latency."""
 import logging
+import os
 
 from agentwall.audit.schema import KEY_ID
 from agentwall.audit.write_queue import DBWriteQueue
@@ -41,6 +42,6 @@ class AuditLogger:
         row = (
             session_id, agent_id, call_id, tool_name,
             arguments, verdict, reason, details,
-            mitre_id, source_fmt, float(lms), shadow_block, KEY_ID
+            mitre_id, source_fmt, float(lms), shadow_block, os.getenv("AGENTWALL_KEY_ID", KEY_ID)
         )
         return await DBWriteQueue.get().write(row)

@@ -23,8 +23,9 @@ import yaml
 from agentwall.layer1.conflict_detector import ConflictDetector
 from agentwall.layer1.scopes import BLOCK as SCOPE_BLOCK
 from agentwall.layer1.scopes import check_path_scope, check_shell_risk
+from agentwall.paths import resolve_config_path
 
-DEFAULT_POLICY_PATH = Path(__file__).parent.parent.parent / "config" / "policy.yaml"
+DEFAULT_POLICY_PATH = resolve_config_path("policy.yaml")
 
 # Other names tools use for the argument a rule is written against. A rule on `path` must not be
 # skipped because this tool calls it `file_path`. Compared without case or separators.

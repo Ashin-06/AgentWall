@@ -16,6 +16,16 @@ import sys
 from pathlib import Path
 
 from agentwall.audit import chain, checkpoints
+from agentwall.paths import resolve_config_path
+
+
+def _load_runtime_env() -> None:
+    """Load `.env` and `agentwall init`'s generated env file without overriding explicit env vars."""
+    from dotenv import load_dotenv
+
+    for candidate in (Path.cwd() / ".env", Path.cwd() / ".agentwall" / "keys" / "agentwall.env"):
+        if candidate.is_file():
+            load_dotenv(candidate, override=False)
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -73,6 +83,7 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
+    _load_runtime_env()
     if args.dev:
         os.environ["AGENTWALL_DEV_MODE"] = "1"
 
@@ -133,10 +144,15 @@ def cmd_policy_learn(args: argparse.Namespace) -> int:
     observations: list[dict] = []
     if args.jsonl:
         observations.extend(load_observations_from_jsonl(args.jsonl))
-    if args.db:
-        observations.extend(load_observations_from_db(args.db, include_blocked=args.include_blocked))
-    if not args.jsonl and not args.db:
-        print("Error: specify --jsonl <trace.jsonl> and/or --db <agentwall.duckdb>", file=sys.stderr)
+    db_target = args.db
+    if args.from_db and not db_target:
+        from agentwall.audit.schema import DB_PATH
+
+        db_target = os.getenv("AGENTWALL_DB") or DB_PATH
+    if db_target:
+        observations.extend(load_observations_from_db(db_target, include_blocked=args.include_blocked))
+    if not args.jsonl and not db_target:
+        print("Error: specify --jsonl <trace.jsonl>, --db <agentwall.duckdb>, or --from-db", file=sys.stderr)
         return 2
 
     learner = PolicyLearner(observations)
@@ -229,6 +245,7 @@ def build_parser() -> argparse.ArgumentParser:
     def _add_learn_args(p: argparse.ArgumentParser) -> None:
         p.add_argument("--jsonl", default=None, help="Path to JSONL tool-call trace file")
         p.add_argument("--db", default=None, help="Path to DuckDB audit database file")
+        p.add_argument("--from-db", action="store_true", help="Read observations from AGENTWALL_DB (default agentwall_v2.duckdb)")
         p.add_argument("--output", "-o", default=None, help="Write candidate YAML policy to file (default stdout)")
         p.add_argument("--unknown-tools", default="approve", choices=["approve", "block", "permit"])
         p.add_argument("--include-blocked", action="store_true", help="Include BLOCK events from DB")
@@ -255,7 +272,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sim.add_argument("trace", help="Path to recorded JSONL/JSON trace file")
     p_sim.add_argument(
         "--policy",
-        default="config/intent_policy.yaml",
+        default=str(resolve_config_path("intent_policy.yaml")),
         help="Path to primary/baseline intent_policy.yaml",
     )
     p_sim.add_argument(

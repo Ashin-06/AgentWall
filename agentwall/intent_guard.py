@@ -78,9 +78,11 @@ try:
 except ImportError:
     pass
 
+from agentwall.paths import resolve_config_path
+
 PERMIT, APPROVE, BLOCK = "PERMIT", "APPROVE", "BLOCK"
 
-DEFAULT_PATH = Path(__file__).parent.parent / "config" / "intent_policy.yaml"
+DEFAULT_PATH = resolve_config_path("intent_policy.yaml")
 
 _TLDS = (
     "com|org|net|io|ai|dev|co|gov|edu|info|app|xyz|biz|me|us|uk|de|fr|ru|cn|su|top|site|online|"

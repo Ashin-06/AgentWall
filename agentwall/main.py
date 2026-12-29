@@ -15,10 +15,13 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-# Load .env BEFORE importing internal modules so all modules see configured env vars
+# Load .env and `agentwall init` env file BEFORE importing internal modules
 _env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
 if os.path.exists(_env_path):
     load_dotenv(_env_path, override=False)
+_init_env_path = os.path.join(os.getcwd(), ".agentwall", "keys", "agentwall.env")
+if os.path.exists(_init_env_path):
+    load_dotenv(_init_env_path, override=False)
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware

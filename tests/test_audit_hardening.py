@@ -405,7 +405,8 @@ def test_agentwall_init_generates_keys_and_refuses_overwrite(tmp_path):
     assert cli.main(["init", "--dir", str(key_dir), "--force"]) == 0
 
 
-def test_startup_refuses_without_persistent_hmac_key_unless_dev_mode(monkeypatch):
+def test_startup_refuses_without_persistent_hmac_key_unless_dev_mode(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("AGENTWALL_ENV", raising=False)
     monkeypatch.delenv("AGENTWALL_HMAC_KEY", raising=False)
     monkeypatch.delenv("AGENTWALL_HMAC_KEY_FILE", raising=False)
@@ -425,6 +426,53 @@ def test_startup_refuses_without_persistent_hmac_key_unless_dev_mode(monkeypatch
     monkeypatch.delenv("AGENTWALL_DEV_MODE", raising=False)
     monkeypatch.setenv("AGENTWALL_HMAC_KEY", "a" * 64)
     auth.validate_startup_config()
+
+
+def test_cli_init_then_serve_loads_generated_env_and_paths(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+
+    from agentwall.paths import resolve_config_path
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("AGENTWALL_ENV", raising=False)
+    monkeypatch.delenv("AGENTWALL_HMAC_KEY", raising=False)
+    monkeypatch.delenv("AGENTWALL_HMAC_KEY_FILE", raising=False)
+    monkeypatch.delenv("AGENTWALL_DEV_MODE", raising=False)
+    monkeypatch.delenv("AGENTWALL_JWT_SECRET", raising=False)
+    monkeypatch.delenv("AGENTWALL_ED25519_PRIVATE_KEY", raising=False)
+    monkeypatch.delenv("AGENTWALL_ED25519_PUBLIC_KEY", raising=False)
+
+    assert cli.main(["init"]) == 0
+    assert (tmp_path / ".agentwall" / "keys" / "agentwall.env").is_file()
+
+    run_mock = Mock()
+    monkeypatch.setattr("uvicorn.run", run_mock)
+    assert cli.main(["serve", "--host", "127.0.0.1", "--port", "8799"]) == 0
+    run_mock.assert_called_once()
+    assert resolve_config_path("policy.yaml").is_file()
+    assert resolve_config_path("intent_policy.yaml").is_file()
+
+
+def test_cli_learn_from_db_flag(monkeypatch, tmp_path):
+    db_path = tmp_path / "learn.duckdb"
+    con = duckdb.connect(str(db_path))
+    con.execute(
+        "CREATE TABLE audit_events (event_id VARCHAR, session_id VARCHAR, agent_id VARCHAR, "
+        "call_id VARCHAR, tool_name VARCHAR, arguments JSON, verdict VARCHAR, reason TEXT, details JSON, "
+        "mitre_id VARCHAR, source_fmt VARCHAR, latency_ms DOUBLE, shadow_block BOOLEAN, "
+        "chain_hash VARCHAR, key_id VARCHAR, ts DOUBLE, seq BIGINT, prev_hash VARCHAR)"
+    )
+    con.execute(
+        "INSERT INTO audit_events VALUES "
+        "('e1','s1','a1','c1','read_file','{\"path\":\"/tmp/a\"}','PERMIT','ok','{}','','',1.0,false,'h','k1',1.0,1,'GENESIS')"
+    )
+    con.close()
+
+    monkeypatch.setenv("AGENTWALL_DB", str(db_path))
+    out_yaml = tmp_path / "candidate.yaml"
+    assert cli.main(["learn", "--from-db", "--output", str(out_yaml)]) == 0
+    assert out_yaml.is_file()
+    assert "read_file" in out_yaml.read_text(encoding="utf-8")
 
 
 def test_ed25519_checkpoint_signing_and_public_key_only_verification(tmp_path):

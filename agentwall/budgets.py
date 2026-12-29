@@ -23,15 +23,15 @@ import json
 import os
 import threading
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 import yaml
 
 from agentwall import intent_guard
 from agentwall.layer1.scopes import check_path_scope, is_file_write_tool
+from agentwall.paths import resolve_config_path
 
-DEFAULT_POLICY = Path(__file__).parent.parent / "config" / "policy.yaml"
+DEFAULT_POLICY = resolve_config_path("policy.yaml")
 
 
 @dataclass

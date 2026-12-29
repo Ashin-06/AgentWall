@@ -42,8 +42,11 @@ echo.
 
 set AGENTWALL_ENV=development
 set REDIS_URL=
+if not defined AGENTWALL_HMAC_KEY (
+    if not exist ".agentwall\keys\agentwall.env" set AGENTWALL_DEV_MODE=1
+)
 
-python -m uvicorn agentwall.main:app --host 0.0.0.0 --port 8000 --reload --ws websockets
+python -m uvicorn agentwall.main:app --host 127.0.0.1 --port 8000 --reload --ws websockets
 
 echo.
 pause

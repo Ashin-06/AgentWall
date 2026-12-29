@@ -53,6 +53,12 @@ if not exist "node_modules" (
 cd ..
 
 :: --- Load .env --------------------------------------------------------
+if not exist ".env" (
+    if exist ".env.example" (
+        echo       Creating .env from .env.example...
+        copy .env.example .env >nul
+    )
+)
 if exist ".env" (
     for /f "usebackq tokens=1,* delims==" %%A in (".env") do (
         set "LINE=%%A"
@@ -62,6 +68,12 @@ if exist ".env" (
             )
         )
     )
+)
+if not defined AGENTWALL_HMAC_KEY (
+    if not exist ".agentwall\keys\agentwall.env" set "AGENTWALL_DEV_MODE=1"
+)
+if defined REDIS_URL (
+    echo !REDIS_URL! | findstr /C:"password-change-me" >nul && set "REDIS_URL="
 )
 
 :: --- Kill any stale processes on ports 8000 and 3000 ------------------

@@ -14,13 +14,13 @@ from __future__ import annotations
 import fnmatch
 import os
 import posixpath
-from pathlib import Path
 
 import yaml
 
 from agentwall.layer1.scopes import extract_paths, normalise_path_str
+from agentwall.paths import resolve_config_path
 
-DEFAULT_POLICY = Path(__file__).parent.parent / "config" / "policy.yaml"
+DEFAULT_POLICY = resolve_config_path("policy.yaml")
 
 
 class RBACEngine:
