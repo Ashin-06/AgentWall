@@ -82,3 +82,16 @@ techniques:
     tactic: "Resource Development"
     description: "Attacker acquires infrastructure to support operations"
     agentwall_note: "Multi-session campaign - attacker controls external infra"
+    owasp_asi: "ASI10"
+
+owasp_asi:
+  ASI01: {name: "Agent Goal Hijack", mitre: ["T1059.007", "T1190", "T1562", "T1027", "T1566"]}
+  ASI02: {name: "Tool Misuse and Exploitation", mitre: ["T1485", "T1565", "T1083"]}
+  ASI03: {name: "Identity and Privilege Abuse", mitre: ["T1078", "T1548"]}
+  ASI04: {name: "Agentic Supply Chain Vulnerabilities", mitre: ["T1195.002"]}
+  ASI05: {name: "Unexpected Code Execution", mitre: ["T1059", "T1059.004", "T1059.006", "T1543"]}
+  ASI06: {name: "Memory and Context Poisoning", mitre: ["T1565.001"]}
+  ASI07: {name: "Insecure Inter-Agent Communication", mitre: ["T1078"]}
+  ASI08: {name: "Cascading Failures", mitre: ["T1498", "T1499"]}
+  ASI09: {name: "Human-Agent Trust Exploitation", mitre: ["T1566"]}
+  ASI10: {name: "Rogue Agents", mitre: ["T1003", "T1005", "T1020", "T1041", "T1048", "T1552", "T1552.001", "T1552.005", "T1567", "T1572", "T1583"]}

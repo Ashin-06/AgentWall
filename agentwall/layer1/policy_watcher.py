@@ -35,7 +35,7 @@ class PolicyWatcher:
                     
                     self._last_mtime = mtime
                     print(f"[PolicyWatcher]  Policy & RBAC reloaded from {self.path}")
-                except Exception as e:
+                except (OSError, ValueError, RuntimeError) as e:
                     print(f"[PolicyWatcher]  Reload failed: {e} (keeping previous version)")
 
     def stop(self):

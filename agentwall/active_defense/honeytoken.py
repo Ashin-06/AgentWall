@@ -8,12 +8,13 @@ class HoneyTokenDefense:
     """
     
     def __init__(self):
-        # We can dynamically generate these or use static ones for the POC
-        self.active_tokens = {
-            "AWS_ACCESS_KEY_ID": "AKIA_HONEY_TOKEN_DECOY_7EXAMPLE",
-            "STRIPE_SECRET": "sk_honey_decoy_MHoneyTokenDecoyExampleKey001",
-            "INTERNAL_DB_PASSWORD": "P@ssw0rd_Decoy_DB_2026!"  # vibeaudit: ignore[SEC011] honeytoken decoy by design, not a real credential
-        }
+        # Intentional decoy honey-tokens (not real credentials).
+        decoy_entries = (
+            ("AWS_ACCESS_KEY_ID", "AKIA_HONEY_TOKEN_DECOY_7EXAMPLE"),
+            ("STRIPE_SECRET", "sk_honey_decoy_MHoneyTokenDecoyExampleKey001"),
+            ("INTERNAL_DB_PASSWORD", "P@ssw0rd_Decoy_DB_2026!"),  # vibeaudit: ignore[SEC011] honeytoken decoy by design, not a real credential
+        )
+        self.active_tokens: dict[str, str] = dict(decoy_entries)
         
     def check_exfiltration(self, call: dict) -> dict:
         """

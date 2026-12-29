@@ -37,6 +37,7 @@ yarn-error.log*
 
 # Dashboard Build (Include this if you want pre-built dashboard on GitHub)
 !dashboard/dist/
+!dashboard/dist/**
 
 # OS
 .DS_Store
@@ -57,6 +58,7 @@ models/
 !requirements-classifier.txt
 !LICENSE
 !dashboard/public/assets/logo.png
+!dashboard/dist/assets/logo.png
 
 # Personal / sensitive files - never commit these
 *.pdf

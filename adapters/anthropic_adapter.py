@@ -2,10 +2,12 @@
 Drop-in GuardedClient for Anthropic SDK.
 Intercepts tool calls AND sanitises tool outputs bidirectionally.
 """
-import uuid
 import os
-from adapters.transport import post
+import uuid
+
 import anthropic  # vibeaudit: ignore[QA007] optional integration, not needed by the core proxy
+
+from adapters.transport import post
 
 # Configuration
 AGENTWALL = os.getenv("AGENTWALL_URL", "http://localhost:8000")

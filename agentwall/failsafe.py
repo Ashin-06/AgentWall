@@ -15,7 +15,6 @@ import asyncio
 import os
 import traceback
 
-
 FAIL_MODE          = os.getenv("AGENTWALL_FAIL_MODE", "closed")
 PIPELINE_TIMEOUT   = float(os.getenv("AGENTWALL_PIPELINE_TIMEOUT", "2.0"))  # seconds
 
@@ -44,7 +43,7 @@ class FailsafeProxy:
                 "failsafe": True,
                 "fail_mode": self.fail_mode,
             }
-        except Exception as e:
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, LookupError, OSError) as e:
             verdict = "PERMIT" if self.fail_mode == "open" else "BLOCK"
             reason  = f"AgentWall internal error - failing {self.fail_mode}"
             print(f"[Failsafe] ERROR: Internal error: {e}")
@@ -63,7 +62,7 @@ class FailsafeProxy:
                 self.proxy.sanitise_output(payload),
                 timeout=1.0,  # output sanitisation must be fast
             )
-        except Exception:
+        except (TimeoutError, RuntimeError, ValueError, TypeError, OSError):
             # On failure, return output unchanged
             return {"output": payload.get("output", ""), "sanitised": False,
                     "failsafe": True}

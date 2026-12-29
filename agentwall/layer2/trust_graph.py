@@ -1,7 +1,6 @@
 import os
 from collections import defaultdict
 
-
 # Critical Execution Tools (require Level 2 / Admin)
 EXEC_TOOLS = {"bash", "python_repl", "sql_query"}
 
@@ -39,7 +38,7 @@ class TrustGraph:
                 self._r = redis.from_url(self.redis_url, decode_responses=True, socket_connect_timeout=1)
                 self._r.ping() # Verify connection
                 print(f"[TrustGraph] [DISTRIBUTED] State sync active via Redis: {self.redis_url}")
-            except Exception as e:
+            except (ImportError, OSError, RuntimeError, ValueError) as e:
                 print(f"[TrustGraph] [FALLBACK] Redis connection failed ({e}). Using local state.")
                 self.redis_url = None
                 self._chains = defaultdict(list)

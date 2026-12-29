@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 os.environ["AGENTWALL_MODEL_DIR"] = tempfile.mkdtemp()  # never load or persist real agent models
 os.environ.pop("REDIS_URL", None)
 
-from evals.ml_eval import DATA, RESULTS, metrics, to_call  # noqa: E402
+from evals.ml_eval import DATA, RESULTS, metrics, to_call
 
 RAG_BLOCK = 0.8      # proxy.py: rag_res["score"] > 0.8 blocks
 ANOMALY_AUDIT = 0.25  # proxy.py: anomaly_score > 0.25 audits

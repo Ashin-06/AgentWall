@@ -1,5 +1,7 @@
 import pytest
+
 from agentwall.layer1.policy_engine import PolicyEngine
+
 
 @pytest.fixture
 def policy_engine():
@@ -61,6 +63,7 @@ def test_conflict_detector_reports_only_unreachable_rules():
 
 def test_shipped_policy_has_no_unreachable_rules():
     import yaml
+
     from agentwall.layer1.conflict_detector import ConflictDetector
     with open("config/policy.yaml", encoding="utf-8") as f:
         data = yaml.safe_load(f)

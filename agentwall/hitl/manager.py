@@ -1,18 +1,30 @@
 """
 Human-in-the-loop approvals.
 
-A high-risk call that would otherwise be AUDITed is held (BLOCK) with a token. An admin approves or
-denies it through /api/hitl. The agent then resends the same call with the header
-X-AgentWall-Approval-Token. The token is bound to a fingerprint of that exact call (session, agent,
-tool, arguments) and is consumed on use.
+A high-risk call that would otherwise be AUDITed is held (BLOCK) with a token. An admin approves,
+denies, or revokes it through /api/hitl. The agent then resends the same call with the header
+X-AgentWall-Approval-Token. The token is cryptographically bound to:
+  1. `arg_hash` / `fingerprint`: canonical SHA-256 of
+     `(agent_id, session_id, tool_name, canonical_json(arguments), policy_sha256, tool_def_sha256)`
+  2. Strict `expires_at` TTL expiry (expired, revoked, replayed, policy-changed,
+     tool-definition-changed, or argument-tampered tokens ALWAYS fail)
+  3. Atomic single-use consumption under an exclusive lock (only 1 concurrent caller can ever win)
+  4. Explicit revocation (`revoke(token, reason=...)` / `POST /api/hitl/{token}/revoke`)
 
 Tokens live in Redis when REDIS_URL is set (shared across replicas), otherwise in process memory.
+Optional Slack and Telegram webhook notifiers dispatch approval prompts when configured.
 """
+
+from __future__ import annotations
+
 import hashlib
+import hmac
 import json
 import os
+import threading
 import time
 import uuid
+from typing import Any
 
 try:
     import redis
@@ -22,87 +34,286 @@ except ImportError:
 TTL = int(os.getenv("AGENTWALL_HITL_TTL", "3600"))
 _PREFIX = "hitl:token:"
 
+# Atomic compare-and-delete Lua script for multi-replica Redis deployments.
+_REDIS_ATOMIC_CONSUME_LUA = """
+local raw = redis.call('GET', KEYS[1])
+if not raw then
+  return 0
+end
+if raw == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+"""
 
-def fingerprint(call: dict) -> str:
-    body = json.dumps([call.get("session_id"), call.get("agent_id"), call.get("tool_name"),
-                       call.get("arguments")], sort_keys=True, default=str)
-    return hashlib.sha256(body.encode()).hexdigest()
+
+def canonical_json(obj: Any) -> str:
+    """Deterministic canonical JSON serialization for cryptographic argument binding."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def arg_binding_hash(
+    agent_id: Any,
+    tool_name: Any,
+    arguments: Any,
+    *,
+    session_id: Any = "",
+    policy_sha256: Any = "",
+    tool_def_sha256: Any = "",
+) -> str:
+    """Canonical SHA-256 binding
+    `(agent_id, session_id, tool_name, canonical_json(arguments), policy_sha256, tool_def_sha256)`."""
+    payload = canonical_json(
+        [
+            str(agent_id or ""),
+            str(session_id or ""),
+            str(tool_name or ""),
+            canonical_json(arguments),
+            str(policy_sha256 or ""),
+            str(tool_def_sha256 or ""),
+        ]
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def fingerprint(
+    call: dict[str, Any],
+    *,
+    policy_sha256: str | None = None,
+    tool_def_sha256: str | None = None,
+) -> str:
+    """Full cryptographic fingerprint of a tool call including policy and tool-definition hashes."""
+    pol = call.get("policy_sha256", "") if policy_sha256 is None else policy_sha256
+    tdef = call.get("tool_def_sha256", "") if tool_def_sha256 is None else tool_def_sha256
+    return arg_binding_hash(
+        call.get("agent_id"),
+        call.get("tool_name"),
+        call.get("arguments"),
+        session_id=call.get("session_id"),
+        policy_sha256=pol,
+        tool_def_sha256=tdef,
+    )
 
 
 class HITLManager:
-    _instance = None
+    _instance: HITLManager | None = None
 
     @classmethod
-    def instance(cls):
+    def instance(cls) -> HITLManager:
         if cls._instance is None:
             cls._instance = cls()
         return cls._instance
 
-    def __init__(self):
+    def __init__(self, notifiers: list[Any] | None = None):
         self.redis_url = os.getenv("REDIS_URL")
         self._r = redis.from_url(self.redis_url, decode_responses=True) if (redis and self.redis_url) else None
         self.high_risk_tools = ["delete_db", "send_payment", "drop_table", "sudo_command"]
-        self._local = {}
+        self._local: dict[str, dict[str, Any]] = {}
+        self._lock = threading.RLock()
+        self._notifiers: list[Any] | None = notifiers
 
     # -- storage -------------------------------------------------------------
-    def _get(self, token):
+    def _is_expired(self, entry: dict[str, Any], now: float | None = None) -> bool:
+        t = time.time() if now is None else now
+        expires_at = entry.get("expires_at")
+        if expires_at is not None and t > float(expires_at):
+            return True
+        return (t - float(entry.get("ts", 0))) > TTL
+
+    def _get_raw_locked(self, token: str) -> tuple[str | None, dict[str, Any] | None]:
         if self._r:
             raw = self._r.get(_PREFIX + token)
-            return json.loads(raw) if raw else None
+            entry = json.loads(raw) if raw else None
+            if entry and self._is_expired(entry):
+                self._r.delete(_PREFIX + token)
+                return None, None
+            return raw, entry
         entry = self._local.get(token)
-        if entry and time.time() - entry["ts"] > TTL:
+        if entry and self._is_expired(entry):
             self._local.pop(token, None)
-            return None
-        return entry
+            return None, None
+        return None, entry
 
-    def _put(self, token, entry):
+    def _get(self, token: str) -> dict[str, Any] | None:
+        with self._lock:
+            _, entry = self._get_raw_locked(token)
+            return entry
+
+    def _put_locked(self, token: str, entry: dict[str, Any]) -> None:
         if self._r:
-            ttl = max(1, int(TTL - (time.time() - entry["ts"])))
+            expires_at = float(entry.get("expires_at", float(entry["ts"]) + TTL))
+            ttl = max(1, int(expires_at - time.time()))
             self._r.setex(_PREFIX + token, ttl, json.dumps(entry))
         else:
             self._local[token] = entry
 
-    def _delete(self, token) -> bool:
+    def _put(self, token: str, entry: dict[str, Any]) -> None:
+        with self._lock:
+            self._put_locked(token, entry)
+
+    def _delete_locked(self, token: str, expected_raw: str | None = None) -> bool:
         if self._r:
+            if expected_raw is not None and hasattr(self._r, "eval"):
+                try:
+                    return int(self._r.eval(_REDIS_ATOMIC_CONSUME_LUA, 1, _PREFIX + token, expected_raw)) == 1
+                except (AttributeError, TypeError):
+                    pass
             return self._r.delete(_PREFIX + token) == 1  # only one caller wins the delete
         return self._local.pop(token, None) is not None
 
     # -- API -----------------------------------------------------------------
-    def check_hitl_required(self, call: dict) -> dict:
+    def check_hitl_required(self, call: dict[str, Any]) -> dict[str, Any]:
         tool_name = str(call.get("tool_name", "")).lower()
         if not any(t in tool_name for t in self.high_risk_tools):
             return {"requires_hitl": False}
         reason = f"Tool '{tool_name}' requires human approval."
         return {"requires_hitl": True, "token": self.request(call, reason), "reason": reason}
 
-    def request(self, call: dict, reason: str = "") -> str:
-        """Hold this exact call (session, agent, tool, arguments) for an admin; returns the one-time token."""
+    def request(
+        self,
+        call: dict[str, Any],
+        reason: str = "",
+        ttl: float | None = None,
+        *,
+        policy_sha256: str | None = None,
+        tool_def_sha256: str | None = None,
+    ) -> str:
+        """Hold this exact call (agent, session, tool, arguments, policy hash, tool-def hash)
+        for an admin; returns the one-time token."""
         token = str(uuid.uuid4())
-        self._put(token, {
-            "token": token, "session_id": call.get("session_id"), "agent_id": call.get("agent_id"),
-            "tool_name": str(call.get("tool_name", "")), "arguments": call.get("arguments"),
-            "fingerprint": fingerprint(call), "reason": reason, "ts": time.time(), "status": "PENDING",
-        })
+        now = time.time()
+        effective_ttl = float(TTL if ttl is None else ttl)
+        expires_at = now + effective_ttl
+        pol_sha = str(call.get("policy_sha256") or "") if policy_sha256 is None else str(policy_sha256)
+        tdef_sha = str(call.get("tool_def_sha256") or "") if tool_def_sha256 is None else str(tool_def_sha256)
+        a_hash = arg_binding_hash(
+            call.get("agent_id"),
+            call.get("tool_name"),
+            call.get("arguments"),
+            session_id=call.get("session_id"),
+            policy_sha256=pol_sha,
+            tool_def_sha256=tdef_sha,
+        )
+        fp = fingerprint(call, policy_sha256=pol_sha, tool_def_sha256=tdef_sha)
+        entry = {
+            "token": token,
+            "session_id": call.get("session_id"),
+            "agent_id": call.get("agent_id"),
+            "tool_name": str(call.get("tool_name", "")),
+            "arguments": call.get("arguments"),
+            "policy_sha256": pol_sha,
+            "tool_def_sha256": tdef_sha,
+            "arg_hash": a_hash,
+            "fingerprint": fp,
+            "reason": reason,
+            "ts": now,
+            "expires_at": expires_at,
+            "status": "PENDING",
+        }
+        with self._lock:
+            self._put_locked(token, entry)
+
+        from agentwall.hitl.notifiers import ApprovalNotification, dispatch_approval_notifications
+
+        notif = ApprovalNotification(
+            token=token,
+            agent_id=str(call.get("agent_id") or "default"),
+            session_id=str(call.get("session_id") or "default"),
+            tool_name=str(call.get("tool_name") or "unknown"),
+            reason=reason or "Approval required",
+            arg_hash=a_hash,
+            expires_at=expires_at,
+            base_url=os.getenv("AGENTWALL_PUBLIC_URL", "http://127.0.0.1:8000"),
+        )
+        dispatch_approval_notifications(notif, notifiers=self._notifiers)
         return token
 
-    def pending(self) -> list:
-        if self._r:
-            entries = [self._get(k[len(_PREFIX):]) for k in self._r.scan_iter(_PREFIX + "*")]
-        else:
-            entries = [self._get(t) for t in list(self._local)]
-        return sorted((e for e in entries if e and e["status"] == "PENDING"), key=lambda e: e["ts"])
+    def pending(self) -> list[dict[str, Any]]:
+        with self._lock:
+            if self._r:
+                entries = [self._get_raw_locked(k[len(_PREFIX):])[1] for k in self._r.scan_iter(_PREFIX + "*")]
+            else:
+                entries = [self._get_raw_locked(t)[1] for t in list(self._local)]
+            return sorted((e for e in entries if e and e["status"] == "PENDING"), key=lambda e: e["ts"])
+
+    def get_entry(self, token: str) -> dict[str, Any] | None:
+        """Return a copy of the token record (or None if missing/expired)."""
+        with self._lock:
+            _, entry = self._get_raw_locked(token)
+            return dict(entry) if entry is not None else None
 
     def decide(self, token: str, approve: bool) -> bool:
-        entry = self._get(token)
-        if not entry or entry["status"] != "PENDING":
-            return False
-        entry["status"] = "APPROVED" if approve else "DENIED"
-        self._put(token, entry)
-        return True
+        with self._lock:
+            _, entry = self._get_raw_locked(token)
+            if not entry or entry["status"] != "PENDING" or self._is_expired(entry):
+                return False
+            entry["status"] = "APPROVED" if approve else "DENIED"
+            entry["decided_at"] = time.time()
+            self._put_locked(token, entry)
+            return True
 
-    def consume(self, token: str, call: dict) -> bool:
-        """True once, for an approved token whose fingerprint matches this exact call."""
-        entry = self._get(token)
-        if not entry or entry["status"] != "APPROVED" or entry["fingerprint"] != fingerprint(call):
+    def revoke(self, token: str, reason: str = "") -> bool:
+        """Explicitly revoke a PENDING or APPROVED approval token so it can never be consumed."""
+        with self._lock:
+            _, entry = self._get_raw_locked(token)
+            if not entry or entry["status"] not in ("PENDING", "APPROVED") or self._is_expired(entry):
+                return False
+            entry["status"] = "REVOKED"
+            entry["revoked_at"] = time.time()
+            entry["revoke_reason"] = str(reason or "")
+            self._put_locked(token, entry)
+            return True
+
+    def consume(
+        self,
+        token: str,
+        call: dict[str, Any],
+        *,
+        policy_sha256: str | None = None,
+        tool_def_sha256: str | None = None,
+    ) -> bool:
+        """Atomically consume an approved non-expired, non-revoked token strictly bound to
+        `(agent_id, session_id, tool_name, canonical_json(arguments), policy_sha256, tool_def_sha256)`.
+
+        Under concurrent execution, strictly ONE caller can ever receive True.
+        """
+        if not token:
             return False
-        return self._delete(token)
+        pol_sha = str(call.get("policy_sha256") or "") if policy_sha256 is None else str(policy_sha256)
+        tdef_sha = str(call.get("tool_def_sha256") or "") if tool_def_sha256 is None else str(tool_def_sha256)
+
+        with self._lock:
+            raw, entry = self._get_raw_locked(token)
+            if not entry or entry.get("status") != "APPROVED" or self._is_expired(entry):
+                return False
+
+            # Explicit identity, session, policy-hash, and tool-definition-hash verification.
+            if str(entry.get("agent_id") or "") != str(call.get("agent_id") or ""):
+                return False
+            if str(entry.get("session_id") or "") != str(call.get("session_id") or ""):
+                return False
+            if not hmac.compare_digest(str(entry.get("policy_sha256") or ""), pol_sha):
+                return False
+            if not hmac.compare_digest(str(entry.get("tool_def_sha256") or ""), tdef_sha):
+                return False
+
+            expected_fp = str(entry.get("fingerprint") or "")
+            actual_fp = fingerprint(call, policy_sha256=pol_sha, tool_def_sha256=tdef_sha)
+            if not hmac.compare_digest(expected_fp, actual_fp):
+                return False
+
+            expected_arg_hash = entry.get("arg_hash")
+            if expected_arg_hash:
+                actual_arg_hash = arg_binding_hash(
+                    call.get("agent_id"),
+                    call.get("tool_name"),
+                    call.get("arguments"),
+                    session_id=call.get("session_id"),
+                    policy_sha256=pol_sha,
+                    tool_def_sha256=tdef_sha,
+                )
+                if not hmac.compare_digest(str(expected_arg_hash), actual_arg_hash):
+                    return False
+
+            # Atomic single-use removal while holding the exclusive lock.
+            return self._delete_locked(token, expected_raw=raw)

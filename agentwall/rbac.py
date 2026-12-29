@@ -7,29 +7,25 @@ Treat agents like employees:
   - Calling a tool outside the role = instant BLOCK
 
 Configure in policy.yaml under `rbac:` section.
-
-Example:
-  rbac:
-    finance_bot:
-      allowed_tools: [sql_query, read_file, send_email]
-      allowed_paths: ["/workspace/finance/*"]
-    research_bot:
-      allowed_tools: [http_get, read_file, write_file, memory_write]
-    default:
-      allowed_tools: [read_file, write_file, memory_read]
-      deny_all_others: true
 """
+
+from __future__ import annotations
+
+import fnmatch
 import os
+import posixpath
 from pathlib import Path
+
 import yaml
 
+from agentwall.layer1.scopes import extract_paths, normalise_path_str
 
 DEFAULT_POLICY = Path(__file__).parent.parent / "config" / "policy.yaml"
 
 
 class RBACEngine:
-    def __init__(self, policy_path: str = None):
-        path = policy_path or os.getenv("AGENTWALL_POLICY", str(DEFAULT_POLICY))
+    def __init__(self, policy_path: str | None = None):
+        path = policy_path or os.getenv("AGENTWALL_POLICY") or str(DEFAULT_POLICY)
         self._roles = self._load(path)
 
     def _load(self, path: str) -> dict:
@@ -44,17 +40,15 @@ class RBACEngine:
         self.__init__()
 
     def check(self, call: dict) -> dict:
-        """
-        Returns {"allowed": bool, "reason": str}
-        """
+        """Returns {"allowed": bool, "reason": str}."""
         agent_id  = call.get("agent_id", "unknown")
         tool_name = call.get("tool_name", "")
 
         # Find role for agent (exact match, then prefix match, then default)
         role_config = (
-            self._roles.get(agent_id) or
-            self._roles.get(self._find_role_prefix(agent_id)) or
-            self._roles.get("default")
+            self._roles.get(agent_id)
+            or self._roles.get(self._find_role_prefix(agent_id))
+            or self._roles.get("default")
         )
 
         if not role_config:
@@ -63,36 +57,47 @@ class RBACEngine:
         allowed_tools = role_config.get("allowed_tools", [])
         deny_others   = role_config.get("deny_all_others", False)
 
-        if allowed_tools and tool_name not in allowed_tools:
-            if deny_others or role_config.get("strict", False):
-                return {
-                    "allowed": False,
-                    "reason":  f"RBAC: agent '{agent_id}' role does not permit tool '{tool_name}'. "
-                               f"Allowed: {allowed_tools}",
-                }
+        tool_permitted = any(
+            fnmatch.fnmatchcase(str(tool_name).lower(), str(pat).lower())
+            for pat in allowed_tools
+        )
+        if allowed_tools and not tool_permitted and (deny_others or role_config.get("strict", False)):
+            return {
+                "allowed": False,
+                "reason": (
+                    f"RBAC: agent '{agent_id}' role does not permit tool '{tool_name}'. "
+                    f"Allowed: {allowed_tools}"
+                ),
+            }
 
-        # Check path restrictions if applicable
+        # Check path restrictions with traversal & separator normalisation.
         if "allowed_paths" in role_config:
-            import fnmatch
-            path_arg = (call.get("arguments", {}).get("path", "") or
-                        call.get("arguments", {}).get("file", ""))
-            if path_arg:
+            args = call.get("arguments", {})
+            path_args = extract_paths(args)
+            for path_arg in path_args:
+                norm_p = normalise_path_str(path_arg)
+                if ".." in norm_p.split("/"):
+                    return {
+                        "allowed": False,
+                        "reason": f"RBAC: path traversal '{path_arg}' denied for '{agent_id}'",
+                    }
+                resolved = posixpath.normpath(norm_p)
                 allowed = any(
-                    fnmatch.fnmatch(path_arg, pattern)
+                    fnmatch.fnmatchcase(resolved.lower(), normalise_path_str(pattern).lower())
+                    or fnmatch.fnmatchcase(norm_p.lower(), normalise_path_str(pattern).lower())
                     for pattern in role_config["allowed_paths"]
                 )
                 if not allowed:
                     return {
                         "allowed": False,
-                        "reason":  f"RBAC: path '{path_arg}' not in allowed paths for '{agent_id}'",
+                        "reason": f"RBAC: path '{path_arg}' not in allowed paths for '{agent_id}'",
                     }
 
         return {"allowed": True, "reason": "rbac_pass"}
 
     def _find_role_prefix(self, agent_id: str) -> str | None:
         """Match agent_id against role prefixes (e.g., 'finance_*' matches 'finance_bot_1')."""
-        import fnmatch
         for role_name in self._roles:
-            if "*" in role_name and fnmatch.fnmatch(agent_id, role_name):
+            if "*" in role_name and fnmatch.fnmatchcase(agent_id, role_name):
                 return role_name
         return None

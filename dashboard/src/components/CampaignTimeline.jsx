@@ -27,7 +27,7 @@ export default function CampaignTimeline({ campaigns }) {
           const mainTechnique = c.main_technique || (techniques.length > 0 ? techniques[0] : "Mixed");
 
           return (
-            <div key={c.id || idx} style={s.card} onClick={() => setSelected(c)}>
+            <button type="button" key={c.id || idx} style={{ ...s.card, width: "100%", textAlign: "left", fontFamily: "inherit", color: "inherit" }} onClick={() => setSelected(c)}>
               <div style={s.cardHeader}>
                 <div style={s.cardTitleGroup}>
                   <div style={s.cardId}>{c.id || `CAMP-${idx}`}</div>
@@ -78,7 +78,7 @@ export default function CampaignTimeline({ campaigns }) {
                   {c.end_ts && c.start_ts !== c.end_ts ? ` -> ${new Date(c.end_ts * 1000).toLocaleDateString()}` : ""}
                 </span>
               </div>
-            </div>
+            </button>
           );
         })}
       </div>

@@ -17,14 +17,14 @@ Conflict Resolution:
   - A 'contested' flag is set when confidence < 0.4 (ambiguous environment).
 """
 
+import asyncio
 import os
 import time
 import uuid
-import asyncio
-import psutil
-from watchdog.observers import Observer
-from watchdog.events import FileSystemEventHandler
 
+import psutil
+from watchdog.events import FileSystemEventHandler
+from watchdog.observers import Observer
 
 # -- Known Agent Signatures -----------------------------------------------------
 
@@ -88,8 +88,8 @@ def _get_process_snapshot() -> list[dict]:
                 })
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
-    except Exception:
-        pass
+    except (psutil.Error, OSError) as exc:
+        print(f"[SystemWatcher] Process snapshot warning: {exc}")
     return snapshot
 
 
@@ -243,8 +243,10 @@ class SystemAuditHandler(FileSystemEventHandler):
              "attribution_confidence": confidence,
              "contested": contested},
             "AUDIT",
-            f"Natural Observation: File modified by {agent_id} "
-            f"(confidence={confidence:.2f}{'[CONTESTED]' if contested else ''})",
+            (
+                f"Natural Observation: File modified by {agent_id} "
+                f"(confidence={confidence:.2f}{'[CONTESTED]' if contested else ''})"
+            ),
             {"type": "fs_watch", "attribution": attribution},
             "T1078", "system", 0.1, False, "system"
         )
@@ -254,8 +256,8 @@ class SystemAuditHandler(FileSystemEventHandler):
                 DBWriteQueue.get().write(event_row),
                 self.loop
             )
-        except Exception:
-            pass
+        except RuntimeError as exc:
+            print(f"[SystemWatcher] Failed to enqueue event: {exc}")
 
 
 def start_system_watcher(loop):

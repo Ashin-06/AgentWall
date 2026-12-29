@@ -5,8 +5,12 @@ Same interface and the same full-row HMAC chain as the DuckDB queue (agentwall/a
 Each write takes a transaction-scoped advisory lock and reads the chain head inside that
 transaction, so several workers or replicas append to one consistent chain.
 """
+
+from __future__ import annotations
+
 import asyncio
 import json
+import logging
 import os
 import time
 import uuid
@@ -15,14 +19,16 @@ from dataclasses import dataclass
 import psycopg2  # vibeaudit: ignore[QA007] optional integration, not needed by the core proxy
 
 from agentwall.audit import chain
-from agentwall.audit.schema import HMAC_KEY
+from agentwall.audit.schema import get_hmac_key
+
+logger = logging.getLogger("agentwall.audit.postgres_queue")
 
 _CHAIN_LOCK = 0x41574C  # advisory lock id for the audit chain
 
 
 @dataclass
 class WriteRequest:
-    row:    tuple
+    row: tuple
     future: asyncio.Future
 
 
@@ -30,7 +36,7 @@ class PostgresWriteQueue:
     _instance = None
 
     @classmethod
-    def get(cls) -> "PostgresWriteQueue":
+    def get(cls) -> PostgresWriteQueue:
         if cls._instance is None:
             cls._instance = cls()
         return cls._instance
@@ -42,7 +48,7 @@ class PostgresWriteQueue:
         self._con = None  # schema._conn() opens its own Postgres connections
         self._broadcast_cb = None
 
-    def start(self, loop: asyncio.AbstractEventLoop = None, broadcast_cb=None):
+    def start(self, loop: asyncio.AbstractEventLoop | None = None, broadcast_cb=None):
         self._broadcast_cb = broadcast_cb
         self._task = asyncio.ensure_future(self._drain())
 
@@ -69,28 +75,35 @@ class PostgresWriteQueue:
                 loop = asyncio.get_running_loop()
                 event_id = await loop.run_in_executor(None, self._sync_write, req.row)
                 req.future.set_result(event_id)
-            except Exception as e:
-                print(f"[PostgresWriteQueue] [ERROR] audit write failed: {e}")
-                req.future.set_exception(e)
+            except (OSError, RuntimeError, ValueError, TypeError, psycopg2.Error) as exc:
+                logger.error("Postgres audit write failed: %s", exc)
+                req.future.set_exception(exc)
             finally:
                 self._queue.task_done()
 
     def _sync_write(self, row: tuple) -> str:
-        (session_id, agent_id, call_id, tool_name, arguments, verdict, reason, details,
-         mitre_id, source_fmt, latency_ms, shadow_block, key_id) = row
+        (
+            session_id, agent_id, call_id, tool_name, arguments, verdict, reason, details,
+            mitre_id, source_fmt, latency_ms, shadow_block, key_id,
+        ) = row
         conn = psycopg2.connect(self.db_url)
         try:
             with conn.cursor() as cur:
                 cur.execute("SELECT pg_advisory_xact_lock(%s)", (_CHAIN_LOCK,))
-                cur.execute("SELECT seq, chain_hash FROM audit_events "
-                            "ORDER BY seq DESC NULLS LAST, ts DESC LIMIT 1")
-                row = cur.fetchone()
+                cur.execute(
+                    "SELECT seq, chain_hash FROM audit_events "
+                    "ORDER BY seq DESC NULLS LAST, ts DESC LIMIT 1"
+                )
+                head_row = cur.fetchone()
                 rec = chain.make_record(
-                    HMAC_KEY, (int(row[0] or 0), row[1]) if row else (0, chain.GENESIS), event_id=str(uuid.uuid4()), session_id=session_id,
+                    get_hmac_key(),
+                    (int(head_row[0] or 0), head_row[1]) if head_row else (0, chain.GENESIS),
+                    event_id=str(uuid.uuid4()), session_id=session_id,
                     agent_id=agent_id, call_id=call_id, tool_name=tool_name,
                     arguments=json.dumps(arguments, default=str), verdict=verdict, reason=reason,
                     details=json.dumps(details, default=str), mitre_id=mitre_id, source_fmt=source_fmt,
-                    latency_ms=latency_ms, shadow_block=shadow_block, key_id=key_id, ts=time.time())
+                    latency_ms=latency_ms, shadow_block=shadow_block, key_id=key_id, ts=time.time(),
+                )
                 cur.execute(chain.insert_sql("%s"), [rec[c] for c in chain.COLUMNS])  # vibeaudit: ignore[BE001] only the driver placeholder is interpolated; values are bound
             conn.commit()
             chain.anchor(rec)

@@ -21,5 +21,10 @@ While the current system uses rule-based policies and heuristic process matching
 - **Scikit-Learn Integration**: Activate the `scikit-learn` integration to establish moving baselines of "normal" agent behavior (e.g., standard tool usage frequencies, typical execution latency, expected geographic targets).
 - **Deviation Alerts**: Trigger automated `AUDIT` flags when an agent deviates significantly from its historical behavioral baseline, even if no explicit rule is violated.
 
+## Package Publishing & Naming
+
+- **PyPI**: Published under `agentwall-runtime` (import path remains `agentwall`) to avoid colliding with an unrelated existing `agentwall` package on PyPI.
+- **npm**: Recommended scoped package name `@ashin06/agentwall` for any future published JS/TS SDK or dashboard package.
+
 ## Contributing
 We welcome contributions to help accelerate this roadmap. Please check the open issues for specific tasks related to Redis, PostgreSQL, and the Evals framework.

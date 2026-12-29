@@ -15,11 +15,10 @@ Attackers use these evasion techniques against keyword/regex detectors:
 
 This normaliser collapses all of the above before any detection layer runs.
 """
+import html
 import re
 import unicodedata
 import urllib.parse
-import html
-
 
 # Zero-width and invisible Unicode characters
 _ZERO_WIDTH = re.compile(r'[\u200b-\u200f\u2060-\u2064\u206a-\u206f\ufeff\u00ad]')

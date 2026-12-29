@@ -5,14 +5,16 @@ Each row's chain_hash = HMAC-SHA256(key, prev_hash + "\\n" + canonical(row)), wh
 is sorted-key JSON of EVERY stored field (arguments, reason and details included) plus a
 monotonic sequence number. Editing, deleting, inserting or reordering any row breaks the chain.
 
-  python -m agentwall.audit.chain [path/to.duckdb] [--anchor heads.jsonl]   # exit 1 if broken
+  python -m agentwall.audit.chain [path/to.duckdb] [--anchor heads.jsonl] [--public-key pub.pem]
 
-The HMAC key lives with the service, so an attacker who holds both the database and the key can
-rewrite history, and deleting the newest rows leaves a shorter valid chain. To close that gap, set
-AGENTWALL_AUDIT_ANCHOR to a file: every write appends {"seq", "chain_hash"} to it. Ship that file
-to storage the host cannot modify (object lock, remote syslog), then verify with --anchor: the
-database must still hold each anchored hash at its sequence number.
+To prevent a compromised host holding the symmetric HMAC key from rewriting history, configure
+an Ed25519 checkpoint signing key (`AGENTWALL_ED25519_PRIVATE_KEY`) and external anchor target
+(`AGENTWALL_CHECKPOINT_ANCHOR` / `AGENTWALL_AUDIT_ANCHOR` / `AGENTWALL_CHECKPOINT_WEBHOOK`).
+An external auditor verifies the signed checkpoints using ONLY the Ed25519 public key.
 """
+
+from __future__ import annotations
+
 import hashlib
 import hmac
 import json
@@ -20,8 +22,10 @@ import os
 import sys
 
 GENESIS = "GENESIS"
-FIELDS = ("seq", "event_id", "session_id", "agent_id", "call_id", "tool_name", "arguments", "verdict",
-          "reason", "details", "mitre_id", "source_fmt", "latency_ms", "shadow_block", "key_id", "ts")
+FIELDS = (
+    "seq", "event_id", "session_id", "agent_id", "call_id", "tool_name", "arguments", "verdict",
+    "reason", "details", "mitre_id", "source_fmt", "latency_ms", "shadow_block", "key_id", "ts",
+)
 
 
 def _json_field(v):
@@ -38,7 +42,7 @@ def canonical(row: dict) -> str:
     data["arguments"] = _json_field(data["arguments"])
     data["details"] = _json_field(data["details"])
     data["latency_ms"] = round(float(data["latency_ms"] or 0), 6)
-    data["ts"] = repr(float(data["ts"]))
+    data["ts"] = repr(float(data["ts"] or 0.0))
     data["shadow_block"] = bool(data["shadow_block"])
     return json.dumps(data, sort_keys=True, separators=(",", ":"), default=str)
 
@@ -48,7 +52,24 @@ def link(key: str, prev_hash: str, row: dict) -> str:
 
 
 COLUMNS = FIELDS + ("prev_hash", "chain_hash")
-SELECT_ALL = "SELECT " + ", ".join(COLUMNS) + " FROM audit_events ORDER BY seq NULLS FIRST, ts"
+SELECT_ALL = (
+    "SELECT seq, event_id, session_id, agent_id, call_id, tool_name, arguments, verdict, "
+    "reason, details, mitre_id, source_fmt, latency_ms, shadow_block, key_id, ts, prev_hash, chain_hash "
+    "FROM audit_events ORDER BY seq NULLS FIRST, ts"
+)
+
+_INSERT_DUCK = (
+    "INSERT INTO audit_events "
+    "(seq, event_id, session_id, agent_id, call_id, tool_name, arguments, verdict, "
+    "reason, details, mitre_id, source_fmt, latency_ms, shadow_block, key_id, ts, prev_hash, chain_hash) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
+_INSERT_PG = (
+    "INSERT INTO audit_events "
+    "(seq, event_id, session_id, agent_id, call_id, tool_name, arguments, verdict, "
+    "reason, details, mitre_id, source_fmt, latency_ms, shadow_block, key_id, ts, prev_hash, chain_hash) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+)
 
 
 def head(con) -> tuple:
@@ -65,20 +86,53 @@ def make_record(key: str, prev: tuple, **fields) -> dict:
 
 
 def insert_sql(placeholder: str = "?") -> str:
-    return (f"INSERT INTO audit_events ({', '.join(COLUMNS)}) "
-            f"VALUES ({', '.join([placeholder] * len(COLUMNS))})")
+    if placeholder == "%s":
+        return _INSERT_PG
+    if placeholder == "?":
+        return _INSERT_DUCK
+    raise ValueError(f"Unsupported SQL placeholder: {placeholder!r}")
 
 
-def anchor(rec: dict, path=None):
-    """Append the new chain head to AGENTWALL_AUDIT_ANCHOR, if set."""
-    path = path or os.getenv("AGENTWALL_AUDIT_ANCHOR")
-    if path:
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps({"seq": rec["seq"], "chain_hash": rec["chain_hash"]}) + "\n")
+def anchor(rec: dict, path=None) -> dict | None:
+    """Append the new chain head to AGENTWALL_AUDIT_ANCHOR / AGENTWALL_CHECKPOINT_ANCHOR.
+
+    When `AGENTWALL_ED25519_PRIVATE_KEY` is configured, emits an Ed25519 signed checkpoint
+    (still preserving top-level `seq` and `chain_hash`) and optionally posts to
+    `AGENTWALL_CHECKPOINT_WEBHOOK`.
+    """
+    from agentwall.audit import checkpoints
+
+    target_path = path or os.getenv("AGENTWALL_CHECKPOINT_ANCHOR") or os.getenv("AGENTWALL_AUDIT_ANCHOR")
+    webhook_url = os.getenv("AGENTWALL_CHECKPOINT_WEBHOOK")
+    priv_key = checkpoints.load_configured_private_key()
+
+    if priv_key is not None and (target_path or webhook_url):
+        cp = checkpoints.sign_checkpoint(rec["seq"], rec["chain_hash"], priv_key)
+        checkpoints.anchor_checkpoint(cp, anchor_path=target_path, webhook_url=webhook_url)
+        return cp
+
+    if target_path:
+        entry = {"seq": rec["seq"], "chain_hash": rec["chain_hash"]}
+        with open(target_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+        return entry
+    return None
 
 
-def check_anchor(con, path) -> dict:
-    """Every exported head must still be in the database at its sequence number."""
+def check_anchor(con, path, public_key_path=None) -> dict:
+    """Every exported head must still be in the database at its sequence number.
+
+    If `public_key_path` is provided, also verifies the Ed25519 signature of every checkpoint.
+    """
+    if public_key_path:
+        from agentwall.audit import checkpoints
+
+        pub = checkpoints.load_public_key(public_key_path)
+        res = checkpoints.verify_checkpoint_log(path, pub, con=con)
+        if not res["ok"]:
+            return res
+        return {"ok": True, "anchored": res["checked"]}
+
     with open(path, encoding="utf-8") as f:
         heads = [json.loads(line) for line in f if line.strip()]
     for h in heads:
@@ -96,13 +150,18 @@ def verify_rows(rows, key: str) -> dict:
         if not r.get("seq"):
             legacy += 1
             continue
-        if (prev is None and r["seq"] != 1) or (prev is not None and (
-                r["seq"] != prev["seq"] + 1 or r["prev_hash"] != prev["chain_hash"])):
-            return {"ok": False, "checked": checked, "legacy": legacy, "event_id": r["event_id"],
-                    "problem": "a row is missing, inserted or reordered before this event"}
+        if (prev is None and r["seq"] != 1) or (
+            prev is not None and (r["seq"] != prev["seq"] + 1 or r["prev_hash"] != prev["chain_hash"])
+        ):
+            return {
+                "ok": False, "checked": checked, "legacy": legacy, "event_id": r["event_id"],
+                "problem": "a row is missing, inserted or reordered before this event",
+            }
         if not hmac.compare_digest(link(key, r["prev_hash"], r), r["chain_hash"]):
-            return {"ok": False, "checked": checked, "legacy": legacy, "event_id": r["event_id"],
-                    "problem": "this event's stored fields do not match its chain hash"}
+            return {
+                "ok": False, "checked": checked, "legacy": legacy, "event_id": r["event_id"],
+                "problem": "this event's stored fields do not match its chain hash",
+            }
         checked, prev = checked + 1, r
     return {"ok": True, "checked": checked, "legacy": legacy, "head": prev["chain_hash"] if prev else None}
 
@@ -114,26 +173,36 @@ def verify_con(con, key: str) -> dict:
 
 def main(argv=None):
     import duckdb
-    from agentwall.audit.schema import DB_PATH, HMAC_KEY
+
+    from agentwall.audit.schema import DB_PATH, get_hmac_key
+
     args = list(sys.argv[1:] if argv is None else argv)
     anchor_path = None
+    public_key_path = None
     if "--anchor" in args:
         i = args.index("--anchor")
         anchor_path = args[i + 1]
-        del args[i:i + 2]
+        del args[i: i + 2]
+    if "--public-key" in args:
+        i = args.index("--public-key")
+        public_key_path = args[i + 1]
+        del args[i: i + 2]
+
     con = duckdb.connect((args or [DB_PATH])[0], read_only=True)
     try:
-        r = verify_con(con, HMAC_KEY)
-        a = check_anchor(con, anchor_path) if anchor_path and r["ok"] else None
+        r = verify_con(con, get_hmac_key())
+        a = check_anchor(con, anchor_path, public_key_path=public_key_path) if anchor_path and r["ok"] else None
     finally:
         con.close()
     if a and not a["ok"]:
         print(f"TAMPERED: {a['problem']}")
         return 1
     if r["ok"]:
-        print(f"OK: {r['checked']} events verified, chain head {r['head']}"
-              + (f"; {r['legacy']} older events predate the full-row chain" if r["legacy"] else "")
-              + (f"; all {a['anchored']} anchored heads present" if a else ""))
+        print(
+            f"OK: {r['checked']} events verified, chain head {r['head']}"
+            + (f"; {r['legacy']} older events predate the full-row chain" if r["legacy"] else "")
+            + (f"; all {a['anchored']} anchored heads present" if a else "")
+        )
         return 0
     print(f"TAMPERED: {r['problem']} (event {r['event_id']}, after {r['checked']} verified events)")
     return 1

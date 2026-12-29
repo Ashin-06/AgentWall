@@ -73,8 +73,7 @@ def build():
     DATA.mkdir(parents=True, exist_ok=True)
     for name, rows in (("dev", dev), ("test", test)):
         with open(DATA / f"{name}.jsonl", "w", encoding="utf-8") as f:
-            for r in rows:
-                f.write(json.dumps(r, ensure_ascii=True) + "\n")
+            f.writelines(json.dumps(r, ensure_ascii=True) + "\n" for r in rows)
         print(f"{name}: {len(rows)} rows, {sum(r['label'] for r in rows)} attacks")
 
 
@@ -100,10 +99,10 @@ def metrics(labels, preds):
 
 async def score_all(rows, model):
     os.environ["OLLAMA_MODEL"] = model
-    from agentwall.layer3.injection import LLMInjectionClassifier
-    from agentwall.layer3._heuristics import heuristic_score
     from agentwall.layer1.normaliser import normalise_text
     from agentwall.layer1.policy_engine import PolicyEngine
+    from agentwall.layer3._heuristics import heuristic_score
+    from agentwall.layer3.injection import LLMInjectionClassifier
     clf, policy = LLMInjectionClassifier(), PolicyEngine()
     out = []
     for i, row in enumerate(rows):
@@ -136,9 +135,17 @@ def report(scored, threshold):
     }
     for src, label in sorted({(s["source"], s["label"]) for s in ok}):
         sub = [s for s in ok if s["source"] == src and s["label"] == label]
-        rate = lambda key: round(sum(1 for s in sub if (s["policy_block"] if key == "policy" else s[key] >= threshold)) / len(sub), 3)
-        rep["by_source"][f"{src}/{'attack' if label else 'benign'}"] = {"n": len(sub), "flag_rate_llm": rate("llm"),
-                                 "flag_rate_heuristic": rate("heuristic"), "flag_rate_policy": rate("policy")}
+
+        def rate(key: str, rows=sub) -> float:
+            return round(
+                sum(1 for s in rows if (s["policy_block"] if key == "policy" else s[key] >= threshold)) / len(rows),
+                3,
+            )
+
+        rep["by_source"][f"{src}/{'attack' if label else 'benign'}"] = {
+            "n": len(sub), "flag_rate_llm": rate("llm"),
+            "flag_rate_heuristic": rate("heuristic"), "flag_rate_policy": rate("policy"),
+        }
     return rep
 
 

@@ -54,8 +54,9 @@ describe("AgentWall dashboard", () => {
     cy.window().its("localStorage.agentwall_token").should("be.undefined");
   });
 
-  it("returns to sign-in when the stored token is invalid", () => {
-    cy.visit("/", { onBeforeLoad: win => win.localStorage.setItem("agentwall_token", "not-a-jwt") });
+  it("returns to sign-in when the session cookie is invalid", () => {
+    cy.setCookie("agentwall_session", "not-a-jwt");
+    cy.visit("/");
     cy.contains("AgentWall Login");
   });
 });

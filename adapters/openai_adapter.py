@@ -7,11 +7,13 @@ Usage:
   client = GuardedOpenAI()
   response = client.chat_completions_create(model="gpt-4o", messages=[...], tools=[...])
 """
-import uuid
 import json
 import os
-from adapters.transport import post
+import uuid
+
 from openai import OpenAI
+
+from adapters.transport import post
 
 # Configuration
 AGENTWALL = os.getenv("AGENTWALL_URL", "http://localhost:8000")
@@ -54,8 +56,10 @@ class GuardedOpenAI:
         return data["output"]
 
     def _intercept(self, tc) -> dict:
-        try:    args = json.loads(tc.function.arguments)
-        except: args = {"raw": tc.function.arguments}
+        try:
+            args = json.loads(tc.function.arguments)
+        except (json.JSONDecodeError, TypeError):
+            args = {"raw": tc.function.arguments}
         r = post(f"{AGENTWALL}/intercept", json={
             "type":       "function",
             "id":         tc.id,

@@ -14,28 +14,32 @@ Usage:
   # Mode 2: wrap specific tools
   safe_bash = guarded_tool(BashTool(), session_id="s1", agent_id="my-agent")
 """
-import uuid
 import json
 import os
+import uuid
+
 import httpx
+from langchain.callbacks.base import BaseCallbackHandler  # vibeaudit: ignore[QA007] optional adapter dependency
+from langchain.tools import BaseTool  # vibeaudit: ignore[QA007] optional adapter dependency
+
 from adapters.transport import post
-from langchain.callbacks.base import BaseCallbackHandler  # vibeaudit: ignore[QA007] optional integration, not needed by the core proxy
-from langchain.tools import BaseTool
 
 # Configuration
 AGENTWALL = os.getenv("AGENTWALL_URL", "http://localhost:8000")
 
 
 class AgentWallCallback(BaseCallbackHandler):
-    def __init__(self, session_id: str = None, agent_id: str = "langchain-agent"):
+    def __init__(self, session_id: str | None = None, agent_id: str = "langchain-agent"):
         self.session_id = session_id or str(uuid.uuid4())
         self.agent_id   = agent_id
 
     def on_tool_start(self, serialized, input_str, **kwargs):
         tool_input = input_str
         if isinstance(tool_input, str):
-            try:    tool_input = json.loads(tool_input)
-            except: tool_input = {"input": tool_input}
+            try:
+                tool_input = json.loads(tool_input)
+            except (json.JSONDecodeError, TypeError):
+                tool_input = {"input": tool_input}
 
         payload = {
             "tool":       serialized.get("name", "unknown"),
@@ -67,11 +71,11 @@ class AgentWallCallback(BaseCallbackHandler):
             if data.get("sanitised"):
                 print(f"[AgentWall ] Sanitised {len(data['removals'])} patterns from tool output")
             return data["output"]
-        except:
+        except (httpx.HTTPError, PermissionError, ValueError, KeyError):
             return output
 
 
-def guarded_tool(tool: BaseTool, session_id: str = None,
+def guarded_tool(tool: BaseTool, session_id: str | None = None,
                  agent_id: str = "langchain-agent") -> BaseTool:
     """Wrap a LangChain tool with AgentWall interception."""
     original_run = tool._run
@@ -81,8 +85,10 @@ def guarded_tool(tool: BaseTool, session_id: str = None,
         # Intercept before
         tool_input = args[0] if args else str(kwargs)
         if isinstance(tool_input, str):
-            try:    tool_input_dict = json.loads(tool_input)
-            except: tool_input_dict = {"input": tool_input}
+            try:
+                tool_input_dict = json.loads(tool_input)
+            except (json.JSONDecodeError, TypeError):
+                tool_input_dict = {"input": tool_input}
         else:
             tool_input_dict = tool_input
 

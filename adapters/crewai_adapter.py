@@ -10,16 +10,18 @@ Or per-agent:
   from adapters.crewai_adapter import AgentWallCrewMixin
   class MyAgent(AgentWallCrewMixin, Agent): ...
 """
-import uuid
 import os
+import uuid
+
 import httpx
+
 from adapters.transport import post
 
 # Configuration
 AGENTWALL = os.getenv("AGENTWALL_URL", "http://localhost:8000")
 
 
-def patch_crewai(session_id: str = None, agent_id: str = "crewai-agent"):
+def patch_crewai(session_id: str | None = None, agent_id: str = "crewai-agent"):
     """Monkey-patch CrewAI BaseTool to intercept all tool calls."""
     try:
         from crewai_tools import BaseTool
@@ -54,7 +56,7 @@ def patch_crewai(session_id: str = None, agent_id: str = "crewai-agent"):
                 "session_id": sid, "agent_id": agent_id,
             }, timeout=5.0)
             return r2.json().get("output", output)
-        except:
+        except (httpx.HTTPError, PermissionError, ValueError, KeyError):
             return output
 
     BaseTool.run = guarded_run

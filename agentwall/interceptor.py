@@ -47,8 +47,10 @@ def normalise_raw(payload: dict) -> dict:
         fn   = payload["function"]
         args = fn.get("arguments", "{}")
         if isinstance(args, str):
-            try:    args = json.loads(args)
-            except Exception: args = {"raw": args}
+            try:
+                args = json.loads(args)
+            except (json.JSONDecodeError, TypeError):
+                args = {"raw": args}
         return _mk(
             session_id = payload.get("session_id", str(uuid.uuid4())),
             agent_id   = payload.get("agent_id", "unknown"),
@@ -65,8 +67,10 @@ def normalise_raw(payload: dict) -> dict:
         fc   = payload["function_call"]
         args = fc.get("arguments", "{}")
         if isinstance(args, str):
-            try:    args = json.loads(args)
-            except Exception: args = {"raw": args}
+            try:
+                args = json.loads(args)
+            except (json.JSONDecodeError, TypeError):
+                args = {"raw": args}
         return _mk(
             session_id = payload.get("session_id", str(uuid.uuid4())),
             agent_id   = payload.get("agent_id", "unknown"),
@@ -82,8 +86,10 @@ def normalise_raw(payload: dict) -> dict:
     if "tool" in payload and ("tool_input" in payload or "log" in payload):
         tool_input = payload.get("tool_input", {})
         if isinstance(tool_input, str):
-            try:    tool_input = json.loads(tool_input)
-            except Exception: tool_input = {"input": tool_input}
+            try:
+                tool_input = json.loads(tool_input)
+            except (json.JSONDecodeError, TypeError):
+                tool_input = {"input": tool_input}
         return _mk(
             session_id = payload.get("session_id", str(uuid.uuid4())),
             agent_id   = payload.get("agent_id", "unknown"),
@@ -99,8 +105,10 @@ def normalise_raw(payload: dict) -> dict:
     if "action" in payload and "action_input" in payload:
         action_input = payload["action_input"]
         if isinstance(action_input, str):
-            try:    action_input = json.loads(action_input)
-            except Exception: action_input = {"input": action_input}
+            try:
+                action_input = json.loads(action_input)
+            except (json.JSONDecodeError, TypeError):
+                action_input = {"input": action_input}
         return _mk(
             session_id = payload.get("session_id", str(uuid.uuid4())),
             agent_id   = payload.get("agent_id", "unknown"),
@@ -116,8 +124,10 @@ def normalise_raw(payload: dict) -> dict:
     if "role" in payload and payload.get("role") == "tool" and "content" in payload:
         content = payload["content"]
         if isinstance(content, str):
-            try:    content = json.loads(content)
-            except Exception: content = {"raw": content}
+            try:
+                content = json.loads(content)
+            except (json.JSONDecodeError, TypeError):
+                content = {"raw": content}
         return _mk(
             session_id = payload.get("session_id", str(uuid.uuid4())),
             agent_id   = payload.get("agent_id", "unknown"),

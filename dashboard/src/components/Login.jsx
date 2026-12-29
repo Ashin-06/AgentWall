@@ -29,8 +29,10 @@ export default function Login({ onLogin, error: externalError }) {
         
         <form onSubmit={handleSubmit} style={s.form}>
           <div style={s.inputGroup}>
-            <label style={s.label}>ADMIN_PASSWORD</label>
-            <input 
+            <label htmlFor="admin-password" style={s.label}>ADMIN_PASSWORD</label>
+            <input
+              id="admin-password"
+              aria-label="Admin password"
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}

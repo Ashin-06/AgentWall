@@ -18,8 +18,7 @@ Metrics:
   agentwall_block_rate             (gauge, rolling)
 """
 import time
-from collections import defaultdict, Counter
-from typing import Dict, List
+from collections import Counter, defaultdict
 
 
 class MetricsRegistry:
@@ -33,18 +32,18 @@ class MetricsRegistry:
         return cls._instance
 
     def __init__(self):
-        self._counters:   Dict[str, Counter] = defaultdict(Counter)
-        self._histograms: Dict[str, List]    = defaultdict(list)
-        self._gauges:     Dict[str, float]   = {}
+        self._counters:   dict[str, Counter] = defaultdict(Counter)
+        self._histograms: dict[str, list]    = defaultdict(list)
+        self._gauges:     dict[str, float]   = {}
         self._start_time = time.time()
 
     # -- Record methods --------------------------------------------------------
 
-    def inc(self, name: str, labels: dict = None, value: float = 1):
+    def inc(self, name: str, labels: dict | None = None, value: int = 1):
         key = self._label_key(labels)
         self._counters[name][key] += value
 
-    def observe(self, name: str, value: float, labels: dict = None):
+    def observe(self, name: str, value: float, labels: dict | None = None):
         """Record a histogram observation."""
         key = self._label_key(labels)
         self._histograms[f"{name}#{key}"].append(value)
@@ -53,7 +52,7 @@ class MetricsRegistry:
             self._histograms[f"{name}#{key}"] = \
                 self._histograms[f"{name}#{key}"][-5_000:]
 
-    def set_gauge(self, name: str, value: float, labels: dict = None):
+    def set_gauge(self, name: str, value: float, labels: dict | None = None):
         key = self._label_key(labels)
         self._gauges[f"{name}#{key}"] = value
 
@@ -125,16 +124,16 @@ class MetricsRegistry:
                     lines.append(f"{name}{{{labels}}} {val}")
                 else:
                     lines.append(f"{name} {val}")
-        for key, val in self._gauges.items():
-            if "#" in key:
-                name, lkey = key.split("#", 1)
+        for gkey, gval in self._gauges.items():
+            if "#" in gkey:
+                name, lkey = gkey.split("#", 1)
                 labels = self._format_labels(lkey)
                 if labels:
-                    lines.append(f"{name}{{{labels}}} {val}")
+                    lines.append(f"{name}{{{labels}}} {gval}")
                 else:
-                    lines.append(f"{name} {val}")
+                    lines.append(f"{name} {gval}")
             else:
-                lines.append(f"{key} {val}")
+                lines.append(f"{gkey} {gval}")
         return "\n".join(lines) + "\n"
 
     def export(self) -> str:

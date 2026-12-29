@@ -16,7 +16,7 @@ MODEL = os.getenv("AGENTWALL_SMOKE_MODEL", "llama3.2:3b")
 def _model_available():
     try:
         tags = httpx.get(f"{BASE}/api/tags", timeout=2).json().get("models", [])
-    except Exception:
+    except (httpx.HTTPError, ValueError, OSError):
         return False
     return any(m.get("name") == MODEL for m in tags)
 

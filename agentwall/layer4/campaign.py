@@ -2,16 +2,18 @@
 Distributed Campaign Detector using Redis.
 Ensures attack correlation works across multiple pods in K8s.
 """
-import time
-import mmh3
 import json
 import os
+import time
+
+import mmh3
+
 try:
     import redis
 except ImportError:
     redis = None
 from collections import deque
-from typing import Optional
+
 
 def simhash(text: str, bits: int = 64) -> int:
     if not isinstance(text, str): text = str(text)
@@ -26,7 +28,7 @@ def simhash(text: str, bits: int = 64) -> int:
     return sum(1 << i for i in range(bits) if v[i] > 0)
 
 def hamming_distance(a: int, b: int) -> int:
-    return bin(a ^ b).count("1")
+    return (a ^ b).bit_count()
 
 SIMILARITY_THRESHOLD = 12
 CAMPAIGN_MIN_SIZE    = 2
@@ -49,7 +51,7 @@ class CampaignDetector:
                                          socket_connect_timeout=1, socket_timeout=1)
                 self._r.ping()
                 print("[CampaignDetector] Connected to Redis")
-            except Exception as e:
+            except (OSError, RuntimeError, ValueError) as e:
                 self._r = None
                 print(f"[CampaignDetector] [FALLBACK] Redis failed: {e}")
         
@@ -80,7 +82,7 @@ class CampaignDetector:
                 self._r = None
         return self._cluster_local(attempt)
 
-    def _cluster_redis(self, attempt: dict) -> Optional[dict]:
+    def _cluster_redis(self, attempt: dict) -> dict | None:
         # Store attempt in a rolling window set
         self._r.zadd("attempts_stream", {json.dumps(attempt): attempt["ts"]})
         self._r.zremrangebyscore("attempts_stream", 0, time.time() - 86400) # 24h window
@@ -119,7 +121,7 @@ class CampaignDetector:
                 return camp
         return None
 
-    def _cluster_local(self, attempt: dict) -> Optional[dict]:
+    def _cluster_local(self, attempt: dict) -> dict | None:
         """Local clustering for standalone deployments (no Redis)."""
         # Find matching campaign in local memory
         for cid, camp in self._local_campaigns.items():
@@ -141,7 +143,7 @@ class CampaignDetector:
                     "first_seen": prev["ts"],
                     "last_seen": attempt["ts"],
                     "attempts": [prev, attempt],
-                    "sessions": list(set([prev["session_id"], attempt["session_id"]])),
+                    "sessions": list({prev["session_id"], attempt["session_id"]}),
                     "score": 0.5
                 }
                 self._local_campaigns[cid] = camp

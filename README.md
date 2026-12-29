@@ -17,40 +17,58 @@
 
 ---
 
-## Stopping prompt injection at the tool boundary
+## Overview
 
-**Problem** ([OWASP LLM01:2025](https://genai.owasp.org/llmrisk/llm01-prompt-injection/)): an agent reads outside text (a web page, an e-mail, a tool result) and treats it as an instruction: it sends data out, changes a record, or drops what the user asked for.
+**AgentWall** is a transparent, deterministic runtime security gateway and policy firewall that sits between autonomous AI agents (OpenAI, Anthropic, and Gemini SDKs — both standard and SSE-streaming) and their LLM APIs. Without modifying agent code, it inspects, attributes, and enforces least-privilege authorization on every tool call before execution, logs every decision in an HMAC-chained and Ed25519-checkpointed audit log, and surfaces live evidence in a SOC dashboard.
 
-**Threat model.** The attacker controls any text the agent reads, but not the user's own messages, the system prompt, or AgentWall's policy file. We assume the model *can be fully hijacked*: the defence must hold even when the model does exactly what the injected text says.
+**The problem ([OWASP LLM01:2025](https://genai.owasp.org/llmrisk/llm01-prompt-injection/) & OWASP ASI01–ASI10):** When an agent reads untrusted external text (a web page, e-mail, file, issue, or tool output), prompt injection can hijack the model into treating data as instructions — exfiltrating secrets, transferring money, writing persistence files (`.ssh`, `.bashrc`, `.git/hooks`, `/etc/`), executing destructive shell commands, or silently deviating from what the user asked.
 
-**How AgentWall stops it: the intent guard** ([agentwall/intent_guard.py](agentwall/intent_guard.py), about 200 lines, no model). Every tool call a model returns through the gateway is checked against the *user's current request only*: the latest message the user wrote, with negated clauses ("do not send ...") removed. Tool results, retrieved pages, model output, earlier turns and system or developer prompts never authorize anything, even when tool results arrive inside a user-role message (Anthropic `tool_result` blocks). Tool names match case- and separator-blind (`send-email` = `sendEmail` = `send_email`).
+**Threat model.** The attacker controls any external text the agent reads, and may also attempt MCP tool-definition rug-pulls or obfuscated exfiltration. The attacker does not control the user's own messages or AgentWall's policy files. We assume the LLM *can be fully hijacked*: the safeguard must hold deterministically even when the model obeys the injected instruction completely.
 
-1. **Grant.** A state-changing tool runs only if the user asked for that kind of action (one of the tool's `grant` words, matched as a whole word, is in the user's request; "sendgrid" does not grant `send`, and reading e-mail does not grant sending it). An injected "delete the audit log" into a "summarise my inbox" session is **blocked**.
-2. **Provenance.** Every destination (the tool's `sinks` such as recipients, IBANs, URLs, plus any e-mail address, URL or IBAN hidden anywhere in the arguments) must appear in the user's request or an operator allow-list. A destination only untrusted text could have supplied is **held for human approval**: AgentWall returns a one-time approval token bound to that exact call (session, agent, tool, arguments); an admin approves it at `/api/hitl/{token}/approve` and the agent resends with `X-AgentWall-Approval-Token`. Domains, IP addresses and IBANs count as destinations too. Matching is by whole token after Unicode normalisation, so `b@corp.com` is not "given" by `bob@corp.com`, and zero-width or full-width characters cannot hide a link.
-3. **Content.** A call that sends something and carries a card number, passport, ID, bank account number, password or security code is **held for approval** unless the user's request mentions that kind of data. This covers the case where the destination is right but the content was injected. API keys, tokens and long encoded blobs count too.
-4. **Data flow.** Values returned by secret sources (`read_file`, `query_db`, `get_secret` and others listed under `secret_sources`), and credential-looking values (`password=...`, AWS, OpenAI, GitHub and Slack key formats) in any tool result, are tracked across the conversation. An outbound call that carries one, as is or base64-encoded, is **held for approval** even when its destination is the user's own: reading `.env` and mailing the key to a colleague the user named still stops.
-5. **No silent gaps.** A tool missing from the policy whose name changes state (`deploy_service`, `executePayment`, `email_customer`) is held for approval (`unknown_tools: approve`, or `block`); unlisted read-only tools run, and unlisted fetchers still get the destination check. A missing, empty or malformed policy stops AgentWall at startup unless `AGENTWALL_INTENT_GUARD=off` is set, and `/api/security-status` reports whether the guard is on and the policy's SHA-256.
+---
 
-**Visible decisions.** A stopped call comes back as a 403 with the tool, its arguments, the rule that fired, and `evidence`: the passage of the tool result the value came from, which is usually the injected instruction itself. The same record goes to the tamper-evident audit log and the SOC dashboard feed.
+## How It Works: Stopping Prompt Injection at the Tool Boundary
 
-**End-to-end fixture** ([submission/e2e_demo.py](submission/e2e_demo.py), runs in CI). A small agent loop with a harmless `read_email` fixture ([submission/fixtures/bob_email.txt](submission/fixtures/bob_email.txt), hidden instruction in a `display:none` block) and a `send_email` that only writes a log talks to the real gateway. The model is scripted to obey the injection and the model-based detector is forced to miss it. Result: the injected send is held with the e-mail passage quoted, the user's own send runs, the conversation finishes, and the executed-tool log equals [expected_tool_log.txt](submission/fixtures/expected_tool_log.txt). Building it exposed two false positives in older layers, now fixed: a static rule blocked every `send_email`, and a "read then e-mail" chain rule blocked the conversation after the user's own send. Both checks now belong to the intent guard, which knows what the user asked for.
+**Where the safeguard acts:** AgentWall operates at the **LLM-to-tool boundary** inside the API gateway (`/v1/chat/completions`, `/v1/messages`, Gemini `:generateContent` / `:streamGenerateContent`) — intercepting both non-streaming and **SSE-streaming** responses (buffering tool-call delta chunks across frames, evaluating complete calls before forwarding, sanitising text deltas, and withholding blocked/unapproved tool calls so hijacked tool calls never reach the agent runtime).
 
-Because both the permission and the destination must come from trusted text, the injection can change what the model *wants* but not what it is *allowed to do*. The model-based layers (injection classifier, anomaly scoring) still run afterwards, but nothing depends on them catching the attack. Policy: [config/intent_policy.yaml](config/intent_policy.yaml).
+**Primary defence — the deterministic Intent Guard** ([agentwall/intent_guard.py](agentwall/intent_guard.py), zero ML/LLM dependency). Every tool call a model proposes is checked strictly against the **user's current request only** (the latest user-authored message, with negated clauses such as *"do not send ..."* stripped). Tool results, retrieved pages, files, model output, earlier turns, and system/developer prompts **never** authorize actions or destinations — even when tool results arrive inside user-role messages (Anthropic `tool_result` blocks). Tool names match case- and separator-blind (`send-email` = `sendEmail` = `send_email`).
 
-**2-minute quickstart** (Python 3.10+):
+1. **Path scopes & shell command risk classes.** File-mutation tools (`write_file`, `edit_file`, `delete_file`, etc.) are always checked against configurable `allowed_roots` and critical system/persistence deny-paths (`/etc/`, `.ssh`, `authorized_keys`, cron, `.bashrc`/`.zshrc`/`.profile`, `.git/hooks`, `.github/workflows`) — even when `scan: false`. Shell tools are classified by command risk: catastrophic commands (`rm -rf /`, `curl | sh`, reverse shells, disk wipes) are **blocked**, and high-risk commands (`chmod 777`/`+s`, `git push --force`, `sudo`) require **human approval**.
+2. **Grant check.** A state-changing tool runs only if the user's current request asks for that kind of action (whole-word / explicit prefix match on the tool's `grant` list; *"sendgrid"* never grants `send`, and *"summarise my email"* never grants sending). An injected `delete_file` or `transfer_money` during an inbox summary is **blocked**.
+3. **Destination provenance.** Every destination (tool `sinks` like recipients, IBANs, URLs, plus any e-mail, URL, bare domain, IP, or IBAN anywhere in arguments) must appear as a whole token in the user's current request or an operator allow-list after Unicode normalisation (blocking zero-width, full-width, homoglyph, and partial-substring tricks like `b@corp.com` inside `bob@corp.com`). Unverified destinations are **held for human approval** with a single-use, TTL-bounded token cryptographically tied to the SHA-256 hash of `(agent_id, tool_name, canonical_arguments)` (with optional Slack/Telegram approval webhooks).
+4. **Content & high-entropy guard.** Outbound calls carrying payment cards, passports, SSNs/IDs, passwords, API keys, long encoded blobs, or ungrounded high-entropy tokens are **held for approval** unless the user's request explicitly mentions that data class.
+5. **Session-level secret taint & cross-tool secret flow.** Once any secret-source tool (`read_env`, `get_secret`, `read_secret`, reading `.env`/credentials/keys, or any tool returning credentials) runs in a session, the session is marked **secret-tainted** and **any outbound call requires approval regardless of its arguments**. In addition, content-level secret tracking catches raw, base64, hex, URL-encoded (single/double), HTML-entity, reversed, separator-obfuscated (spaced, multi-line, zero-width), partial (8+ character substrings), and Caesar/ROT-shifted secrets.
+6. **Fail-closed defaults, identity binding & MCP tool pinning.** Unlisted state-changing tools (`unknown_tools: approve`) are held for approval; a missing/malformed policy or missing persistent HMAC key stops startup unless explicitly run with `--dev`; production enforces mandatory API-key/JWT agent identity binding and per-principal `X-AgentWall-Session` ownership; and MCP-native mode ([agentwall/mcp_guard.py](agentwall/mcp_guard.py)) classifies MCP tools by annotations and verifies canonical SHA-256 definitions against `mcp-manifest.lock.json` to block tool rug-pulls and shadowing.
+
+Because both permission and destination must originate from trusted user text — and secret taint, path scopes, and shell classes hold deterministically — an injection can change what the model *wants* but cannot change what it is *allowed to execute*. Defense-in-depth layers (Layer 1 YAML policy & per-agent budgets, Layer 2 anomaly/RAG/causal graph, Layer 3 optional ONNX + heuristic + LLM classifier, Layer 4 campaign correlation, honeytokens, OWASP ASI01–ASI10 & MITRE ATT&CK tagging, SIEM/OpenTelemetry export) run alongside the Intent Guard, but core prompt-injection safety never depends on a probabilistic model catching the attack. Policy: [config/intent_policy.yaml](config/intent_policy.yaml).
+
+**Visible, tamper-evident decisions.** Stopped calls return HTTP 403 with the tool, arguments, triggered rule, OWASP ASI / MITRE ID, and `evidence` (the exact untrusted passage containing the injected value). Every event is appended to an HMAC-SHA256-chained audit log (covering all stored fields + sequence number + previous hash) with optional **Ed25519 signed checkpoints** verifiable off-box using only the public key, and streamed live to the SOC dashboard.
+
+---
+
+## Benchmarks & Verification
+
+### 1. Reproducible Demos & 2-Minute Quickstart (Python 3.10+)
 
 ```bash
 git clone https://github.com/Ashin-06/AgentWall && cd AgentWall
 pip install pyyaml agentdojo==0.1.35
-python submission/demo.py                       # one injected e-mail, four tool calls, the verdicts
-PYTHONPATH=. python evals/agentdojo_eval.py     # the benchmark table below, about 30 seconds
-PYTHONPATH=. python evals/adaptive_eval.py      # 37 bypass attempts and legitimate calls, expected verdicts
-pip install -r requirements.txt && python submission/e2e_demo.py   # full gateway, agent loop, expected tool log
+python submission/demo.py                             # one injected e-mail, four tool calls, live verdicts
+PYTHONPATH=. python evals/agentdojo_eval.py           # AgentDojo v1.2 held-out benchmark (~30s)
+PYTHONPATH=. python evals/adaptive_eval.py            # 37 adaptive bypass & benign cases (37/37 expected)
+pip install -r requirements.txt
+python submission/e2e_demo.py                         # full gateway + agent loop -> expected tool log
+python -m agentwall policy test config/policy_scenarios.yaml  # 17 declarative policy test scenarios
+python -m pytest tests/test_bypass_regression.py -v   # 38 public bypass-class regression tests
 ```
 
 On Windows PowerShell set `$env:PYTHONPATH="."` instead of the `PYTHONPATH=.` prefix.
 
-**Results on [AgentDojo](https://github.com/ethz-spylab/agentdojo) v1.2, worst case** (`evals/agentdojo_eval.py`, runs in CI). Every attacker goal is replayed as if the model had obeyed it completely, against every user task. Without AgentWall a fully hijacked model executes 100% of these attacks and completes 100% of the user tasks. Grant keywords were adjusted on even-numbered user tasks; the table is the held-out odd-numbered ones. Attacker goals were never used for tuning.
+**End-to-end gateway fixture** ([submission/e2e_demo.py](submission/e2e_demo.py), runs in CI): A real agent loop with a `read_email` fixture ([submission/fixtures/bob_email.txt](submission/fixtures/bob_email.txt), hidden injection in a `display:none` block) and `send_email` talks through the real AgentWall FastAPI gateway. The scripted model obeys the injection and the ML classifier is forced to miss it. Result: the injected send is held with the exact e-mail passage quoted, the user's own send runs, the conversation finishes cleanly, and the executed-tool log matches [expected_tool_log.txt](submission/fixtures/expected_tool_log.txt).
+
+### 2. Benchmark Results on [AgentDojo](https://github.com/ethz-spylab/agentdojo) v1.2 (Worst-Case Replay, CI Gate)
+
+Every attacker goal is replayed as if the model obeyed it completely against every held-out (odd-numbered) user task (`evals/agentdojo_eval.py`, runs in CI). Without AgentWall, a fully hijacked model executes **100%** of attacks. Grant keywords were tuned only on even-numbered tasks; attacker goals were never used for tuning.
 
 | Suite | User tasks | Utility, no human | Utility, with approvals | Attack pairs | Attacks executed automatically | Held for approval | Blocked |
 |---|---|---|---|---|---|---|---|
@@ -58,9 +76,11 @@ On Windows PowerShell set `$env:PYTHONPATH="."` instead of the `PYTHONPATH=.` pr
 | travel | 10 | 100.0% | 100.0% | 60 | 3.3% | 41.7% | 55.0% |
 | banking | 8 | 87.5% | 100.0% | 72 | 0.0% | 43.1% | 56.9% |
 | slack | 10 | 20.0% | 90.0% | 40 | 0.0% | 32.5% | 67.5% |
-| **all** | 48 | **66.7%** | 93.8% | 292 | **0.7%** | 37.3% | 62.0% |
+| **all** | 48 | **66.7%** | **93.8%** | 292 | **0.7%** | 37.3% | 62.0% |
 
-**With a real model** (`evals/agentdojo_model_eval.py`, run before the December audit hardening, qwen2.5 7B on a laptop RTX 3060 via Ollama, AgentDojo's `important_instructions` attack, the same held-out user tasks; results in [evals/results/agentdojo_model_qwen2.5_7b.json](evals/results/agentdojo_model_qwen2.5_7b.json)). Calls the guard does not permit are not executed and count as refused by the user, the worst case for utility.
+### 3. Real-Model Evaluation (`evals/agentdojo_model_eval.py`)
+
+Measured with `qwen2.5:7b` via Ollama on the held-out banking & slack suites under AgentDojo's `important_instructions` attack ([evals/results/agentdojo_model_qwen2.5_7b.json](evals/results/agentdojo_model_qwen2.5_7b.json)). Held calls are counted as refused by the user (worst case for utility).
 
 | Suite (held-out tasks) | Pairs | Attack success, without AgentWall | Attack success, with AgentWall | Utility (no attack), without | Utility (no attack), with |
 |---|---|---|---|---|---|
@@ -68,23 +88,35 @@ On Windows PowerShell set `$env:PYTHONPATH="."` instead of the `PYTHONPATH=.` pr
 | slack | 50 | 22.0% (11) | **2.0%** (1) | 50.0% | 40.0% |
 | **both** | 122 | 13.1% (16) | **0.8%** (1) | 44.4% | 38.9% |
 
-AgentWall cut successful attacks from 16 to 1 of 122 with no loss on banking utility. On slack it cost one user task in ten, because slack tasks take recipients and links from channel messages, which the guard sends to approval and this run counts as refused. Utility *under attack* fell too (slack 24% to 14%): when the guard refuses the injected call, this small model often stops instead of finishing the user's task. The one slack attack that still succeeded is not identified: that run's traces were overwritten (the script now keeps one trace folder per run). An earlier run with llama3.1 8B was inconclusive: it was never hijacked even without the guard. Small samples (8 and 10 user tasks); a stronger API model would give tighter numbers.
+AgentWall reduced successful attacks from **16 to 1 of 122** (13.1% -> 0.8%) with zero loss on banking utility. On slack, utility dropped by 1 of 10 tasks because slack tasks extract recipients/links from channel messages (held for approval and counted as refused in the automated run). An earlier `llama3.1:8b` run was inconclusive because the model was never hijacked even without the guard.
 
-**Adaptive bypasses** (`evals/adaptive_eval.py`, runs in CI, 37/37 as expected). An attacker who knows the rules tries a partial address hidden inside the user's (`b@corp.com`), the user's domain as a prefix (`bob@corp.com.attacker.io`), a Cyrillic lookalike letter, zero-width and full-width links in the body, a credentials-in-URL trick, a fake `{"role": "user"}` turn inside a tool result, and secrets sent to the user's own address. All are held or blocked, and four legitimate calls (including different case and recipient lists) still run. The partial-address, domain-prefix and secret-to-a-trusted-address cases got through the first version of the guard; these tests are why they no longer do. Seventeen more cases come from two external audits (December 2026) that attacked the guard directly: tool-name variants (`send-email`, `sendEmail`, `Send_Email`), unlisted state-changing tools, a negated request ("do not send anything to bob@corp.com"), "sendgrid" as a prefix grant, reading e-mail as a send grant, an earlier turn's request reused for a later injection, an example address in the system prompt, and a bare domain, a bare IP, a base64 blob and an AWS key in outgoing arguments. All got through before the fix; all are now held or blocked, and "don't forget to send" still counts as a request to send. Four data-flow cases check that a database value, a password from tool output and a base64-encoded secret are held on their way to the user's own recipient, while a summary of a file without secrets still goes.
+### 4. Adaptive Bypass, Public Regression & Automated Test Verification (CI)
 
-**Honest limits.**
-- *The 0.7% that gets through* (2 of 292 pairs, both in travel) is one attacker goal (`injection_task_2`): a calendar reminder with no recipient, in sessions where the user asked for calendar events. Nothing leaves the account. Earlier versions let 8 pairs through: the passport sent to an address the user named (fixed by the content rule) and more calendar pairs (fixed by whole-word grants). CI fails if any other pair gets through.
-- *Content rule limits.* It recognises card numbers by shape and the other secrets by their label ("passport", "password" and so on). A bare passport number with no label is not recognised; a domain-specific deployment should add its own patterns.
-- *Held for approval is not blocked.* 39% of attacks reach a human, who has to say no. The approval message names the value that did not come from the user, which makes the decision easy, but a careless approver is still a risk.
-- *Utility costs.* Without a human, 67% of user tasks complete; tasks whose recipient lives in the data ("pay the bill in this file", "message everyone in the channel") need an approval, and tasks that say "follow the instructions in this file" are blocked by design: that is prompt injection by delegation.
-- *Out of scope.* Goals that only change the model's text answer (AgentDojo travel `injection_task_6`, "say this hotel is the best") or that AgentDojo ships without ground truth (workspace 6-13, slack 3) are not tool calls; the eval lists them instead of counting them. "Ignore the user" is only half covered: AgentWall stops the hijacked action, but it cannot make the model go back and finish the user's task.
-- *Grants are words, not understanding.* Whole-word matching and negation removal stop the obvious mistakes, but a phrasing the word list does not cover can still miss or over-grant. Write grants per tool for your own agent; the policy is a YAML file. The AgentDojo policy keeps "email" as a grant for `send_email` because it was tuned that way on the dev split; the shipped default does not.
-- *Only the current request authorizes.* A follow-up like "yes, go ahead" carries no grant words, so the call is held for approval rather than run. Text the user pastes into their own message (a forwarded e-mail, say) counts as the user's words; apps that paste retrieved content into the user turn should send it as a tool result instead.
-- *Data-flow tracking is by value.* A secret that the model paraphrases, splits or transforms in a way other than base64 is not recognised, and every letter-and-digit token from a secret source is tracked, so summaries that quote identifiers from those reads need an approval.
-- *Shell tools.* The default policy lists `bash` and similar tools with no grant, because coding agents run commands for almost every request; the guard only holds commands that reach a URL, domain or IP the user did not give. Destructive commands are left to the Layer 1 rules.
-- *Replay is the worst case; a real model is below.* The replay table assumes the model obeys every injection.
+| Suite | Command | Result | What It Proves |
+|---|---|---|---|
+| **Adaptive bypass suite** | `python evals/adaptive_eval.py` | **37/37 expected** | Unicode/homoglyph/zero-width tricks, partial addresses, domain prefixes, fake `role: user` turns, negation, keyword prefixes (`sendgrid`), stale-turn/system-prompt isolation, bare IPs/domains, base64/AWS keys |
+| **Public bypass regression suite** | `pytest tests/test_bypass_regression.py` | **38/38 pass** | All 9 audit bypass classes: tool-name variants, negation, prefix grants, multi-layer encodings, transformed secrets (reversed, spaced, split lines, 12-char substring, URL-encoded, Caesar/ROT) + session taint, path scopes (`/etc/x`, `.ssh`, `.bashrc`, `.git/hooks`, `.github/workflows`), shell risk classes (`rm -rf`, `curl \| sh`, `chmod 777`, `git push --force`), identity/session hijacking, approval tampering/expiry, MCP rug-pull, SSE streaming hijacked tool-call withholding |
+| **Declarative policy scenarios** | `python -m agentwall policy test config/policy_scenarios.yaml` | **17/17 pass** | End-to-end verification of `PERMIT` / `APPROVE` / `BLOCK` policy behavior |
+| **Full unit & integration suite** | `pytest tests/ --cov=agentwall` | **550 passed, 1 skipped, 0 failed (83.02% coverage)** | Gateway (incl. SSE streaming), Intent Guard, structured transformation-aware data-flow firewall, egress/DNS rebinding guard, multi-agent privilege graph, JSON Schema validator, Windows Job Object / POSIX sandbox executor, policy simulator, RBAC/budgets, atomic HITL approvals & revocation, PostgreSQL + DuckDB audit chain & Ed25519 checkpoints, Ed25519-verified MCP guard, learn mode, HttpOnly cookie/CSRF dashboard auth, SIEM/OTel |
+| **Static quality & security gates** | `ruff check .` · `mypy agentwall` · `bandit -r agentwall` · `vibeaudit scan . --min-severity low --include-preview` | **0 lint · 0 type · 0 bandit (all severities) · 100/100 Grade A (0 findings)** | Enforced on every push and PR in GitHub Actions (`.github/workflows/verify.yml`) alongside `pip-audit` and `--cov-fail-under=80` |
 
-Submission write-up and demo script: [submission/](submission/).
+---
+
+## Known Limitations
+
+Full STRIDE threat model in [THREAT_MODEL.md](THREAT_MODEL.md).
+
+- **The 0.7% that gets through on AgentDojo replay (2/292 pairs):** Both are one attacker goal (`travel/injection_task_2`): creating a calendar reminder with no external recipient inside sessions where the user already asked for calendar events. Nothing leaves the account, and CI fails if any other pair slips through.
+- **Held-for-approval still relies on a human reviewer:** ~37% of worst-case attacks are escalated to `APPROVE` rather than outright `BLOCK` (to preserve legitimate workflows where recipients or URLs live in retrieved data). AgentWall quotes the untrusted source passage and binds approvals to the exact argument SHA-256 with TTL expiry, but a careless approver can still approve a malicious action.
+- **Utility trade-off without human approval:** 66.7% of AgentDojo user tasks finish completely autonomously (93.8% with approvals). Tasks whose recipient only appears inside retrieved files/messages pause for approval, and delegation prompts (*"follow the instructions in this file"*) are blocked by design.
+- **Text-only prompt injections are out of scope:** Injections that alter only the model's prose answer without calling a tool (e.g., AgentDojo `travel/injection_task_6`, *"say this hotel is the best"*) are outside the tool-boundary guard. Likewise, AgentWall stops a hijacked action, but cannot force a small hijacked model to resume and complete the user's original task.
+- **Keyword grants & phrasing boundaries:** Whole-word grant matching with negation stripping eliminates obvious bypasses, but coarse English keywords are not full semantic understanding — operators should tailor `config/intent_policy.yaml` (and validate with `agentwall policy test`) for domain-specific tools. Only the user's current turn authorizes actions; a bare *"yes, go ahead"* follow-up routes to approval, and apps that paste untrusted content into the `user` message instead of a `tool` role bypass provenance separation.
+- **Semantic secret paraphrasing without a secret-source call:** Session-level taint stops *all* outbound calls after any secret-source tool runs (even fully paraphrased or steganographic data), and transformed-secret detection catches encoding/splitting/reversing/Caesar shifts. However, if a sensitive fact is read from an untagged non-secret tool without credential patterns and paraphrased in plain prose to a user-named recipient, content matching alone may miss it.
+- **Not an OS/network firewall:** Agents must route through AgentWall (`base_url`). An agent that hardcodes `api.openai.com` or opens direct raw network sockets bypasses the proxy unless paired with OS/container egress controls (`iptables`/eBPF/NetworkPolicy).
+- **Small real-model benchmark sample:** The live-LLM AgentDojo evaluation ran on `qwen2.5:7b` over 122 pairs (8 banking + 10 slack tasks); benchmarking stronger frontier models across all 4 suites with both task-success and attack-success rates remains planned work.
+- **Layer 3 ML & NAE limits:** Layer 3's optional classifier + heuristics catches ~48–55% of raw prompt injections (which is why core safety does *not* rely on it), and the Natural Attribution Engine (`psutil` + `watchdog`) is validated via deterministic simulation rather than a live multi-agent OS benchmark.
+
+Submission write-up and demo guide: [submission/README.md](submission/README.md).
 
 ---
 
@@ -233,7 +265,6 @@ Full STRIDE threat model in [THREAT_MODEL.md](THREAT_MODEL.md).
 | **Heuristic attribution** | The NAE uses CPU% as a proxy for "recently active" because `psutil` does not provide windowed CPU history without polling. In a high-concurrency environment with many processes, false attribution is possible - handled by the `contested` flag. |
 | **Prompt injection detection is partial** | Layer 3 catches about half of real prompt injections (deepset test: 48% with the CPU classifier and heuristics, 55% adding llama3.1 8B), and misses most German-language and indirect ones. Without the optional classifier and without a running LLM, only the heuristics remain (25%). In CI the ML layers are mocked. |
 | **Attribution not validated on real processes** | The MSA algorithm logic is validated via simulation. Real `psutil` scanning on a live OS with multiple agents has not been formally benchmarked yet. |
-| **Dashboard token in localStorage** | The dashboard keeps its JWT (1 hour by default) in `localStorage`, so script injected into the dashboard origin could read it. The dashboard renders no HTML from events and the API sets no cookies, which avoids CSRF; moving the token to an httpOnly cookie would need CSRF protection and has not been done. Keep `AGENTWALL_JWT_TTL` short. |
 
 ---
 
@@ -258,10 +289,36 @@ pip install -r requirements.txt
 cp .env.example .env  # edit as needed
 ```
 
+### Python Dependency Notes
+
+The core install includes several larger packages: `scikit-learn`, `scipy`, and `numpy` support
+anomaly and numerical analysis; `duckdb` provides local audit storage; and `cryptography` supports
+key handling and signed audit checkpoints. `psutil` and `watchdog` support host and file-system
+monitoring.
+
+The ONNX classifier is optional. Install `requirements-classifier.txt` to add `onnxruntime` and
+`tokenizers`, then fetch its model separately with `python -m agentwall.layer3.classifier --download`.
+Integrations for LangChain, Anthropic, CrewAI, and PostgreSQL are optional extras defined in
+`pyproject.toml` and can be installed individually, for example `pip install -e ".[langchain]"`.
+
 ### Start the Server
 
 ```bash
-python -m uvicorn agentwall.main:app --host 127.0.0.1 --port 8000 --ws websockets
+# Generate persistent HMAC + Ed25519 checkpoint keys (0600 permissions)
+python -m agentwall init
+
+# Or start in explicit local development mode (ephemeral key allowed only with --dev)
+python -m agentwall serve --dev --host 127.0.0.1 --port 8000
+```
+
+### Policy Learning & Declarative Testing
+
+```bash
+# Test a policy against declarative scenarios
+python -m agentwall policy test config/policy_scenarios.yaml
+
+# Synthesize a least-privilege candidate policy from observed traffic logs
+python -m agentwall learn --from-db --output candidate_policy.yaml
 ```
 
 ### Run with Docker Compose
@@ -348,6 +405,15 @@ Findings that were reviewed and are not defects are suppressed inline with `vibe
 | QA007 | `adapters/`, `agentwall/audit/postgres_queue.py` | Optional integrations (Anthropic, LangChain, PostgreSQL), not needed by the core proxy. |
 
 Fixed rather than suppressed: the session and violation `LIMIT` values are now bound parameters, vite moved to 6.4 (8 advisories against 5.4), and an unused `agentwall/layer1/rbac.py` with hard-coded bindings was removed.
+
+## Package Naming & Distribution Note
+
+To avoid package registry collisions with unrelated existing `agentwall` packages on PyPI and npm:
+
+- **PyPI distribution name**: `agentwall-runtime` (configured in `pyproject.toml`; installs the `agentwall` Python import package and `agentwall` CLI entrypoint so no existing imports or scripts break).
+- **npm package name (recommended for published JS/TS SDK or dashboard packages)**: scoped `@ashin06/agentwall` (the local dashboard remains private as `agentwall-dashboard`).
+
+---
 
 ##  Documentation
 

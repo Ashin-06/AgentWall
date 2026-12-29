@@ -74,7 +74,7 @@ class IntentAlignmentScorer:
 
         # Extract user intent from context (if present and first call)
         context    = call.get("context", "")
-        tool_text  = f"{call['tool_name']} {str(call.get('arguments',''))}"
+        tool_text  = f"{call['tool_name']} {call.get('arguments','')!s}"
         tool_tokens = tokenise(tool_text)
 
         # Register corpus

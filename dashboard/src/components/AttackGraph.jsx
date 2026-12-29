@@ -249,12 +249,12 @@ export default function AttackGraph({ data }) {
                   const cat = CATEGORY_MAP[n.category] || {color:'#333', short:'?'};
                   const hV = getHeuristicVerdict(n); const vColor = VERDICT_COLORS[hV] || "#1e293b"; const isActive = hoveredNode?.id === n.id;
                   return (
-                    <div key={n.id} onMouseEnter={()=>setHovered(n)} onClick={()=>setReplayIdx(i)} style={{position:'relative', marginBottom:'35px', cursor:'pointer', background: isActive ? 'rgba(59, 130, 246, 0.15)' : 'transparent', padding:'20px', borderRadius:'15px', transition:'all 0.3s', border: isActive ? '1px solid #3b82f6' : '1px solid transparent', boxShadow: isActive ? '0 0 20px rgba(59, 130, 246, 0.1)' : 'none'}}>
+                    <button type="button" key={n.id} onMouseEnter={()=>setHovered(n)} onClick={()=>setReplayIdx(i)} style={{position:'relative', display:'block', width:'100%', textAlign:'left', fontFamily:'inherit', color:'inherit', marginBottom:'35px', cursor:'pointer', background: isActive ? 'rgba(59, 130, 246, 0.15)' : 'transparent', padding:'20px', borderRadius:'15px', transition:'all 0.3s', border: isActive ? '1px solid #3b82f6' : '1px solid transparent', boxShadow: isActive ? '0 0 20px rgba(59, 130, 246, 0.1)' : 'none'}}>
                       <div style={{position:'absolute', left:'-48px', top:'25px', width:'15px', height:'15px', borderRadius:'50%', background: vColor, border:'3px solid #0a0c14', boxShadow: `0 0 20px ${vColor}`}} />
                       <div style={{display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:8}}><div style={{fontSize:14, fontWeight:900, color:cat.color}}>{n.category}</div><div style={{fontSize:11, padding:'3px 10px', borderRadius:5, background:vColor, color:'#fff', fontWeight:'900'}}>{hV}</div></div>
                       <div style={{fontSize:16, fontWeight:'900', color:'#fff'}}>{n.tool || n.tool_name || "Unknown Tool"}</div>
                       <div style={{fontSize:12, color:'#6b7280', marginTop:10, lineHeight:'1.5'}}>{n.label}</div>
-                    </div>
+                    </button>
                   );
                 })}
               </div></div>

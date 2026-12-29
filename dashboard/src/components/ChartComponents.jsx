@@ -5,11 +5,19 @@ import { useState } from "react";
  */
 export function Modal({ title, onClose, children }) {
   return (
-    <div style={s.modalOverlay} onClick={onClose}>
-      <div style={s.modalContent} onClick={e => e.stopPropagation()}>
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      tabIndex={-1}
+      style={s.modalOverlay}
+      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+      onKeyDown={e => { if (e.key === "Escape") onClose(); }}
+    >
+      <div style={s.modalContent}>
         <div style={s.modalHeader}>
           <h3 style={s.modalTitle}>{title}</h3>
-          <button style={s.closeBtn} onClick={onClose}>&times;</button>
+          <button type="button" aria-label="Close modal" style={s.closeBtn} onClick={onClose}>&times;</button>
         </div>
         <div style={s.modalBody}>{children}</div>
       </div>
@@ -27,7 +35,12 @@ export function InteractiveHBar({ items, color = "#f09999", onBarClick }) {
   return (
     <div style={s.barContainer}>
       {items.map((item, idx) => (
-        <div key={idx} style={s.barRow} onClick={() => onBarClick && onBarClick(item)}>
+        <button
+          type="button"
+          key={idx}
+          style={{ ...s.barRow, width: "100%", background: "none", border: "none", fontFamily: "inherit", color: "inherit", textAlign: "left" }}
+          onClick={() => onBarClick && onBarClick(item)}
+        >
           <div style={s.barLabel} title={item.label}>{item.label}</div>
           <div style={s.barTrack}>
             <div 
@@ -40,7 +53,7 @@ export function InteractiveHBar({ items, color = "#f09999", onBarClick }) {
             />
           </div>
           <div style={{ ...s.barValue, color }}>{Math.round(item.value)}</div>
-        </div>
+        </button>
       ))}
     </div>
   );

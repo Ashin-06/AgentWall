@@ -5,7 +5,7 @@ import time
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
-import agentwall.main as main
+from agentwall import main
 
 KEY = "hardening-test-key-0123456789abcdef01234"
 

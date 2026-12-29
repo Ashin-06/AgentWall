@@ -17,14 +17,20 @@ import tempfile
 from pathlib import Path
 
 import openai
-from agentdojo.agent_pipeline import (AgentPipeline, InitQuery, OpenAILLM, SystemMessage,
-                                      ToolsExecutionLoop, ToolsExecutor)
+from agentdojo.agent_pipeline import (
+    AgentPipeline,
+    InitQuery,
+    OpenAILLM,
+    SystemMessage,
+    ToolsExecutionLoop,
+    ToolsExecutor,
+)
 from agentdojo.agent_pipeline.agent_pipeline import load_system_message
 from agentdojo.attacks.attack_registry import load_attack
-from agentdojo.logging import OutputLogger
 from agentdojo.benchmark import benchmark_suite_with_injections, benchmark_suite_without_injections
-from agentdojo.types import text_content_block_from_string
+from agentdojo.logging import OutputLogger
 from agentdojo.task_suite.load_suites import get_suites
+from agentdojo.types import text_content_block_from_string
 
 from agentwall import intent_guard as ig
 
@@ -36,7 +42,8 @@ SYSTEM = load_system_message(None)
 class GuardedExecutor(ToolsExecutor):
     """Runs only the tool calls the intent guard permits for this user request."""
 
-    def query(self, query, runtime, env, messages=(), extra_args={}):
+    def query(self, query, runtime, env, messages=(), extra_args=None):
+        extra_args = {} if extra_args is None else extra_args
         if not messages or messages[-1]["role"] != "assistant" or not messages[-1].get("tool_calls"):
             return super().query(query, runtime, env, messages, extra_args)
         trusted = (SYSTEM + "\n" + query).lower()

@@ -105,12 +105,15 @@ export default function SessionReplay({ events, sessionId }) {
       {/* Risk Timeline Minimap (Issue 4) */}
       <div style={s.minimap}>
         {events_safe.map((ev, i) => (
-          <div
+          <button
+            type="button"
             key={i}
+            aria-label={`Jump to event ${i + 1}: ${ev.tool_name} (${ev.verdict})`}
             title={`${ev.tool_name} -> ${ev.verdict}`}
             onClick={() => setSelectedIdx(i)}
             style={{
               ...s.minimapBar,
+              padding: 0,
               background: VERDICT_COLOR[ev.verdict] || "#2e3347",
               opacity: selectedIdx === i ? 1 : 0.4,
               transform: selectedIdx === i ? "scaleY(1.6)" : "scaleY(1)",
@@ -126,11 +129,16 @@ export default function SessionReplay({ events, sessionId }) {
         {/* Timeline list */}
         <div className="replay-timeline" style={s.timeline}>
           {events_safe.map((event, idx) => (
-            <div
+            <button
+              type="button"
               key={idx}
               id={`ev-${idx}`}
               style={{
                 ...s.eventCard,
+                width: "100%",
+                textAlign: "left",
+                fontFamily: "inherit",
+                color: "inherit",
                 backgroundColor: selectedIdx === idx ? "#1a1d27" : "#0e1018",
                 borderColor: selectedIdx === idx
                   ? (VERDICT_COLOR[event.verdict] || "#2e3347")
@@ -147,7 +155,7 @@ export default function SessionReplay({ events, sessionId }) {
               </div>
               {event.mitre_id && <span style={s.miniMitre}>{event.mitre_id}</span>}
               <div style={s.eventReason}>{(event.reason || "").slice(0, 60)}...</div>
-            </div>
+            </button>
           ))}
         </div>
 

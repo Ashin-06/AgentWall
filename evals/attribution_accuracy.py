@@ -21,11 +21,11 @@ Output:
 """
 
 import os
-import sys
-import time
-import threading
-import tempfile
 import statistics
+import sys
+import tempfile
+import threading
+import time
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -43,13 +43,16 @@ AGENT_SIGNATURES = {
 
 # -- Attribution Oracle ----------------------------------------------------------
 
+from typing import ClassVar
+
+
 class AttributionOracle:
     """
     Simulates the NAE's Multi-Signal Attribution algorithm.
     This is a formal implementation of the algorithm described in ATTRIBUTION.md.
     """
 
-    SIGNAL_WEIGHTS = {
+    SIGNAL_WEIGHTS: ClassVar[dict[str, float]] = {
         "open_file_handle": 1.0,
         "cpu_activity":     0.6,
         "name_match":       0.3,

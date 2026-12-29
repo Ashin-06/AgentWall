@@ -39,10 +39,15 @@ export default function MitreHeatmap({ data }) {
           const intensity = Math.min(item.count / 10, 1);
           
           return (
-            <div 
-              key={item.mitre_id} 
+            <button
+              type="button"
+              key={item.mitre_id}
               style={{
                 ...s.tile,
+                width: "100%",
+                textAlign: "left",
+                fontFamily: "inherit",
+                color: "inherit",
                 backgroundColor: `rgba(192, 132, 252, ${0.1 + intensity * 0.8})`,
                 borderColor: `rgba(192, 132, 252, ${0.3 + intensity * 0.4})`,
                 boxShadow: intensity > 0.5 ? '0 0 15px rgba(192, 132, 252, 0.2)' : 'none'
@@ -53,7 +58,7 @@ export default function MitreHeatmap({ data }) {
               <div style={s.tileName}>{info.name}</div>
               <div style={s.tileCount}>{item.count} hits</div>
               <div style={{...s.indicator, width: `${(item.count / maxHits) * 100}%`}} />
-            </div>
+            </button>
           );
         })}
       </div>

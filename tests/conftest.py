@@ -1,6 +1,7 @@
-import pytest
 import os
 from unittest.mock import Mock
+
+import pytest
 from fastapi.testclient import TestClient
 
 # Force in-memory DB and test environment variables before anything is imported
@@ -8,10 +9,13 @@ os.environ["AGENTWALL_DB"] = ":memory:"
 os.environ["AGENTWALL_ADMIN_PASSWORD"] = "test_admin"
 os.environ["AGENTWALL_AUTH_ENABLED"] = "0"
 os.environ["AGENTWALL_JWT_SECRET"] = "agentwall-test-secret-not-for-production-123456"
+os.environ["AGENTWALL_HMAC_KEY"] = "agentwall-test-hmac-key-not-for-production-0123456789"
 os.environ["DATABASE_URL"] = ""
+os.environ["REDIS_URL"] = ""
 
-from agentwall.main import app
 from agentwall.audit.schema import init_db
+from agentwall.main import app
+
 
 @pytest.fixture(scope="session", autouse=True)
 def setup_db():

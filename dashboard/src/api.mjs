@@ -1,6 +1,15 @@
-export async function fetchJSON(path, token, signal) {
+export async function fetchJSON(path, tokenOrSignal, maybeSignal) {
+  const isSignal = tokenOrSignal && typeof tokenOrSignal === "object" && "aborted" in tokenOrSignal;
+  const token = isSignal ? null : tokenOrSignal;
+  const signal = isSignal ? tokenOrSignal : maybeSignal;
+  const headers = { "X-Requested-With": "AgentWall" };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
   const response = await fetch(path, {
-    headers: { Authorization: `Bearer ${token}` }, signal,
+    credentials: "include",
+    headers,
+    signal,
   });
   if (!response.ok) {
     const error = new Error(response.status === 401

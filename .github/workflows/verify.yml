@@ -42,25 +42,30 @@ jobs:
         python -m pip install --upgrade pip
         pip install -r requirements.txt
         
-    - name: Lint (pyflakes errors and syntax)
+    - name: Lint, Type Check, Security Scan & Dependency Audit
       run: |
-        pip install ruff==0.17.6
-        ruff check --select F,E9 --ignore F403,F405 agentwall adapters evals tests
+        pip install ruff==0.17.6 mypy bandit pip-audit pytest-cov
+        ruff check .
+        mypy agentwall
+        bandit -q -r agentwall
+        pip-audit -r requirements.txt --progress-spinner off
 
-    - name: Run Security Test Suite (Unit Tests)
+    - name: Run Security Test Suite (Unit Tests & Coverage)
       env:
         AGENTWALL_DB: ":memory:"
         AGENTWALL_ADMIN_PASSWORD: test_admin
         AGENTWALL_AUTH_ENABLED: "0"
+        AGENTWALL_HMAC_KEY: ci-hmac-key-0123456789abcdef0123456789ab
         PYTHONPATH: .
       run: |
-        python -m pytest tests/
+        python -m pytest tests/ --cov=agentwall --cov-fail-under=80
         
     - name: Run Evals Benchmarking (TPR/FPR)
       env:
         AGENTWALL_DB: ":memory:"
         AGENTWALL_ADMIN_PASSWORD: test_evals
         AGENTWALL_AUTH_ENABLED: "0"
+        AGENTWALL_HMAC_KEY: ci-hmac-key-0123456789abcdef0123456789ab
         PYTHONPATH: .
       run: |
         python evals/run_benchmarks.py
@@ -83,6 +88,7 @@ jobs:
       env:
         AGENTWALL_ADMIN_PASSWORD: admin
         AGENTWALL_AUTH_ENABLED: "0"
+        AGENTWALL_DEV_MODE: "1"
         AGENTWALL_DB: ":memory:"
         PYTHONPATH: .
       run: |
@@ -121,7 +127,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       AGENTWALL_ADMIN_PASSWORD: e2e-admin-password-not-secret
-      AGENTWALL_API_KEYS: e2e-agent-key-0123456789abcdef0123456789
+      AGENTWALL_API_KEYS: e2e=e2e-agent-key-0123456789abcdef0123456789
+      AGENTWALL_HMAC_KEY: ci-hmac-key-0123456789abcdef0123456789ab
+      AGENTWALL_JWT_SECRET: ci-jwt-secret-0123456789abcdef0123456789
       AGENTWALL_DB: /tmp/agentwall-e2e.duckdb
       PYTHONPATH: .
     steps:

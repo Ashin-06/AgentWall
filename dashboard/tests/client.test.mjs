@@ -45,3 +45,42 @@ test("closing a socket prevents reconnection and late callbacks", t => {
   socket.onmessage({ data: '{"type":"alert"}' });
   assert.equal(messages.length, 1);
 });
+
+test("cookie session mode sends credentials include and X-Requested-With without exposing a JS token", async t => {
+  let capturedInit;
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    capturedInit = init;
+    return { ok: true, json: async () => [{ session_id: "s1" }] };
+  });
+  const controller = new AbortController();
+  const data = await fetchJSON("/api/sessions", controller.signal);
+  assert.deepEqual(data, [{ session_id: "s1" }]);
+  assert.equal(capturedInit.credentials, "include");
+  assert.equal(capturedInit.headers["X-Requested-With"], "AgentWall");
+  assert.equal(capturedInit.headers.Authorization, undefined);
+  assert.equal(capturedInit.signal, controller.signal);
+  t.mock.restoreAll();
+});
+
+test("WebSocket connects in cookie mode without a JS token and warns on malformed JSON", t => {
+  let socket;
+  class FakeSocket {
+    static OPEN = 1;
+    constructor(url) { this.url = url; this.sent = []; socket = this; }
+    send(data) { this.sent.push(data); }
+    close() { this.onclose(); }
+  }
+  const warnings = [];
+  t.mock.method(console, "warn", (...args) => warnings.push(args));
+  const previous = globalThis.WebSocket;
+  globalThis.WebSocket = FakeSocket;
+  t.after(() => { globalThis.WebSocket = previous; });
+
+  const client = createWSClient("ws://localhost/ws", { onMessage: () => {} });
+  socket.onopen();
+  assert.equal(socket.sent.length, 0);
+  socket.onmessage({ data: "{not-json" });
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0][0], "[AgentWall WS]");
+  client.close();
+});
