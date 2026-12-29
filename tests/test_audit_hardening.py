@@ -475,6 +475,59 @@ def test_cli_learn_from_db_flag(monkeypatch, tmp_path):
     assert "read_file" in out_yaml.read_text(encoding="utf-8")
 
 
+def test_cli_verify_chain_loads_dotenv_and_detects_tamper(monkeypatch, tmp_path):
+    from agentwall.audit import chain
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("AGENTWALL_HMAC_KEY", raising=False)
+    monkeypatch.delenv("AGENTWALL_HMAC_KEYS", raising=False)
+    monkeypatch.delenv("AGENTWALL_KEY_ID", raising=False)
+
+    hmac_key = "c" * 64
+    key_id = "dotenv-k1"
+    (tmp_path / ".env").write_text(
+        f"AGENTWALL_HMAC_KEY={hmac_key}\nAGENTWALL_KEY_ID={key_id}\n",
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "dotenv_chain.duckdb"
+    con = duckdb.connect(str(db_path))
+    con.execute(
+        "CREATE TABLE audit_events (event_id VARCHAR, session_id VARCHAR, agent_id VARCHAR, "
+        "call_id VARCHAR, tool_name VARCHAR, arguments JSON, verdict VARCHAR, reason TEXT, details JSON, "
+        "mitre_id VARCHAR, source_fmt VARCHAR, latency_ms DOUBLE, shadow_block BOOLEAN, "
+        "chain_hash VARCHAR, key_id VARCHAR, ts DOUBLE, seq BIGINT, prev_hash VARCHAR)"
+    )
+    rec = chain.make_record(
+        hmac_key,
+        (0, chain.GENESIS),
+        event_id="e1",
+        session_id="s1",
+        agent_id="a1",
+        call_id="c1",
+        tool_name="read_file",
+        arguments='{"path": "/tmp/a"}',
+        verdict="BLOCK",
+        reason="blocked",
+        details="{}",
+        mitre_id="T1005",
+        source_fmt="mcp",
+        latency_ms=1.5,
+        shadow_block=False,
+        key_id=key_id,
+        ts=1700000000.0,
+    )
+    con.execute(chain.insert_sql(), [rec[c] for c in chain.COLUMNS])
+    con.close()
+
+    assert cli.main(["verify-chain", str(db_path)]) == 0
+
+    con = duckdb.connect(str(db_path))
+    con.execute("UPDATE audit_events SET verdict = 'PERMIT' WHERE seq = 1")
+    con.close()
+    assert cli.main(["verify-chain", str(db_path)]) == 1
+
+
 def test_ed25519_checkpoint_signing_and_public_key_only_verification(tmp_path):
     priv_pem, pub_pem = checkpoints.generate_ed25519_keypair()
     priv_path = tmp_path / "priv.pem"

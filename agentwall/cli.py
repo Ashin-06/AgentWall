@@ -123,6 +123,7 @@ def cmd_verify_checkpoints(args: argparse.Namespace) -> int:
 
 
 def cmd_verify_chain(args: argparse.Namespace) -> int:
+    _load_runtime_env()
     argv: list[str] = []
     if args.db:
         argv.append(args.db)
